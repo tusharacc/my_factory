@@ -31,10 +31,9 @@ from factory.core.tasks import (
     get_task,
     list_tasks,
     pending_questions,
-    prepare_retry,
     request_changes,
 )
-from factory.git.repo import Workspace
+from factory.pipeline.actions import retry_task
 from factory.pipeline.engine import Engine, EngineBusy
 
 console = Console()
@@ -396,22 +395,13 @@ def register_commands(app: typer.Typer) -> None:
         """Re-queue a failed/cancelled task (optionally from a stage) and run it."""
         paths, db = _db(home)
         try:
-            with db.session() as s:
-                task = get_task(s, task_id)
-                reset_sha = prepare_retry(s, task, from_stage)
-                task_id = task.id
-            ws_path = paths.workspaces / task_id
-            if reset_sha and (ws_path / ".git").exists():
-                restored = Workspace(ws_path).restore_to(
-                    reset_sha, f"factory: restore tree before {from_stage} (retry)"
-                )
-                if restored:
-                    console.print(
-                        f"  workspace restored to {reset_sha[:8]} (new commit "
-                        f"{restored[:8]}; history is never rewritten)"
-                    )
+            task_id, restored = retry_task(paths, db, task_id, from_stage)
         except TaskError as exc:
             raise _fail(str(exc)) from exc
+        if restored:
+            console.print(
+                f"  workspace restored (new commit {restored[:8]}; history is never rewritten)"
+            )
         _execute(paths, db, task_id)
 
     @app.command("cancel")
