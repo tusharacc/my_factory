@@ -21,7 +21,26 @@ You are the **Foreman** of a software factory. Write the pull request for task {
 ```
 {{ diff_stat }}
 ```
+{% if requirements.affected %}
+
+## Requirements affected (v{{ requirements.version }})
+{% for uc in requirements.affected %}
+- **{{ uc.id }}** {{ uc.title }}{% if uc.status == "retired" %} (retired){% endif %}
+
+{% for c in uc.acceptance_criteria %}
+  - {{ c.id }}: {{ c.text }}
+{% endfor %}
+{% endfor %}
+{% endif %}
+{% if answers %}
+
+## Answers from the developer (to questions asked earlier in this task)
+{% for qa in answers %}
+- Q: {{ qa.q }} — A: {{ qa.a }}
+{% endfor %}
+Do not ask these again; act on the answers.
+{% endif %}
 
 ## Your job
 - `pr_title`: imperative, Conventional Commits style (e.g. `fix(auth): handle expired tokens`), ≤ 72 characters.
-- `pr_body`: Markdown with sections **Summary**, **Changes**, **Testing**, **Review notes** (remaining LOW findings, risks). Be factual and brief.
+- `pr_body`: Markdown with sections **Summary**, **Changes**, **Testing**, **Review notes** (remaining LOW findings, risks){% if requirements.affected %}, and **Requirements** listing the affected use-case ids{% endif %}. Be factual and brief.

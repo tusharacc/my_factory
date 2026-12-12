@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from factory.core.ids import slugify
 from factory.core.models import Project
-from factory.git.repo import default_branch, remote_url, toplevel
+from factory.git.repo import GitError, default_branch, git, remote_url, toplevel
 
 _STACK_MARKERS = {
     "node": ("package.json",),
@@ -25,10 +25,36 @@ class ProjectError(Exception):
     pass
 
 
+_EXTENSIONS = {
+    ".py": "python",
+    ".js": "node",
+    ".mjs": "node",
+    ".ts": "node",
+    ".tsx": "node",
+    ".go": "go",
+    ".rs": "rust",
+    ".java": "java",
+    ".kt": "java",
+}
+
+
 def detect_stack(repo: Path) -> list[str]:
-    return [
+    """Languages from manifest files; without any, the most common tracked source extension."""
+    found = [
         name for name, files in _STACK_MARKERS.items() if any((repo / f).exists() for f in files)
     ]
+    if found:
+        return found
+    try:
+        tracked = git("ls-files", cwd=repo).splitlines()
+    except (GitError, OSError):
+        tracked = [str(p.relative_to(repo)) for p in repo.rglob("*") if p.is_file()][:5000]
+    counts: dict[str, int] = {}
+    for f in tracked:
+        lang = _EXTENSIONS.get(Path(f).suffix)
+        if lang:
+            counts[lang] = counts.get(lang, 0) + 1
+    return [max(counts, key=lambda k: counts[k])] if counts else []
 
 
 def project_id_for(repo: Path) -> str:

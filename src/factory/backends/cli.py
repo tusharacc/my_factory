@@ -30,13 +30,16 @@ class ClaudeBackend(Backend):
 
     def command(self, req: AgentRequest) -> list[str]:
         argv = ["claude", "-p", "--output-format", "json", "--add-dir", str(req.out_dir)]
-        if req.sandboxed and req.writes_code:
-            # Inside a task container (non-root, no docker socket, limits): full autonomy.
+        if req.sandboxed:
+            # Inside a task container (non-root, no docker socket, limits) every stage may act
+            # freely: review/verify must run tests; the engine reverts read-only stages' writes.
             argv += ["--dangerously-skip-permissions"]
         else:
-            tools = list(_READ_TOOLS)
+            # Host: reads plus the project's own test/lint/setup commands; edits only when the
+            # stage writes code.
+            tools = list(_READ_TOOLS) + [f"Bash({c}:*)" for c in req.allowed_commands]
             if req.writes_code:
-                tools += _WRITE_TOOLS + [f"Bash({c}:*)" for c in req.allowed_commands]
+                tools += _WRITE_TOOLS
             argv += ["--permission-mode", "acceptEdits", "--allowedTools", ",".join(tools)]
         argv += [
             # Isolation: no user-level settings (hooks, plugins) and no personal MCP servers.
@@ -121,7 +124,7 @@ class GeminiBackend(Backend):
             "--output-format",
             "json",
             "--approval-mode",
-            ("yolo" if req.sandboxed else "auto_edit") if req.writes_code else "default",
+            "yolo" if req.sandboxed else ("auto_edit" if req.writes_code else "default"),
             "-p",
             "Follow the instructions given on standard input.",
         ]

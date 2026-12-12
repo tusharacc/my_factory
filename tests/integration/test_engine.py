@@ -37,6 +37,23 @@ FAIL = {
     "results": [{"criterion_id": "AC1", "status": "FAIL", "evidence": "test_add fails"}],
 }
 SUMMARY = {"pr_title": "fix(app): make add() add", "pr_body": "## Summary\nFixed add."}
+REQ_FILE = "docs/requirements/use-cases.yaml"
+REQ_V1 = """system: { name: Calculator }
+actors:
+  - { id: A-user, name: User }
+use_cases:
+  - id: UC-001
+    title: Add two numbers
+    primary_actor: A-user
+    main_flow: ["User enters two numbers", "System shows the sum"]
+    acceptance_criteria: [{ id: UC-001-AC1, text: "add(2, 2) returns 4" }]
+    sequence:
+      participants: [{ id: user, actor: A-user }, { id: app, name: App }]
+      steps:
+        - { from: user, to: app, msg: "add(2, 2)" }
+        - { from: app, to: user, msg: "4", reply: true }
+"""
+ANALYST = {"summary": "UC-001 describes adding", "rationale": "add() must add."}
 
 
 def step(**kw: Any) -> FakeStep:
@@ -59,6 +76,7 @@ class Fakes:
         self.gemini.script = {"triage": [step(artifact=triage)], "review": [step(artifact=APPROVE)]}
         self.codex.script = {"implement": [step(files=FIXED, artifact=IMPL)]}
         self.claude.script = {
+            "analyst": [step(files={REQ_FILE: REQ_V1}, artifact=ANALYST)],
             "verify": [step(artifact=PASS)],
             "foreman": [step(artifact=SUMMARY)],
             "spec": [
@@ -71,14 +89,6 @@ class Fakes:
             ],
         }
         return self
-
-
-@pytest.fixture
-def db(home: FactoryPaths) -> Database:
-    home.ensure()
-    d = Database(home.db_file)
-    d.migrate()
-    return d
 
 
 def new_task(
@@ -188,17 +198,18 @@ def test_local_repo_delivers_branch_locally(
     assert sh("git", "branch", "--show-current", cwd=local_repo) == "main"
 
 
-def test_medium_route_runs_spec_and_defers_m3_stages(
+def test_medium_route_runs_analyst_and_spec(
     db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
 ) -> None:
+    home.config_file.write_text("pipeline: {approval_gate: []}\n")
     fakes = Fakes().happy(triage={**TRIAGE_BUG, "size": "medium"})
     tid = new_task(db, gh_repo)
     assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.DONE
     names = [(s, st) for s, _, st in stages(db, tid)]
     assert names[:4] == [
         ("triage", "succeeded"),
-        ("analyst", "skipped"),
-        ("gate:approval", "skipped"),
+        ("analyst", "succeeded"),
+        ("approval", "skipped"),
         ("spec", "succeeded"),
     ]
     # spec's acceptance criteria reach the implementer's prompt
@@ -218,6 +229,7 @@ def test_small_without_behaviour_change_drops_optional_analyst(
 def test_explicit_size_overrides_triage(
     db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
 ) -> None:
+    home.config_file.write_text("pipeline: {approval_gate: []}\n")
     tid = new_task(db, gh_repo, size=TaskSize.MEDIUM)
     engine(db, home, Fakes().happy(), fake_github).run(tid)
     assert task_of(db, tid).size == "medium"

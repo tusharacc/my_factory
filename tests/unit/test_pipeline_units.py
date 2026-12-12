@@ -14,7 +14,7 @@ from factory.pipeline.artifacts import (
 )
 from factory.pipeline.engine import _model_for_stage, _normalize, _output_rules, load_routes
 
-ROLES = ["triage", "spec", "implement", "review", "verify", "foreman"]
+ROLES = ["triage", "analyst", "spec", "implement", "review", "verify", "foreman"]
 
 
 class TestExtraction:
@@ -88,6 +88,30 @@ class TestAgents:
         text = load_agent("implement", None, tmp_path).render(**ctx)
         assert "Fix round 2" in text and "[HIGH] a.py:3 — bug" in text
 
+    def test_affected_use_cases_reach_downstream_agents(self, tmp_path: Path) -> None:
+        for role in ("spec", "implement", "review", "verify", "foreman"):
+            text = load_agent(role, None, tmp_path).render(**_full_context())
+            assert "UC-001-AC1: 2+2=4" in text, role
+
+    @pytest.mark.parametrize("role", ROLES)
+    def test_every_agent_sees_the_developers_answers(self, role: str, tmp_path: Path) -> None:
+        """A stage that asked a question must see the answer when it re-runs."""
+        text = load_agent(role, None, tmp_path).render(**_full_context())
+        assert "Which?" in text and "add" in text
+
+    def test_analyst_modes(self, tmp_path: Path) -> None:
+        agent = load_agent("analyst", None, tmp_path)
+        ctx = _full_context()
+        update = agent.render(**ctx)
+        assert "update it **incrementally**" in update and "- Split UC-002" in update
+        req = dict(ctx["requirements"])  # type: ignore[call-overload]
+        ctx["requirements"] = req | {"mode": "reverse", "exists": False}
+        ctx["feedback"] = []
+        reverse = agent.render(**ctx)
+        assert "reverse-engineer" in reverse and "requested changes" not in reverse
+        ctx["requirements"] = req | {"mode": "update", "exists": False}
+        assert "There are no requirements yet" in agent.render(**ctx)
+
     def test_project_override_wins(self, tmp_path: Path) -> None:
         proj = tmp_path / "p"
         (proj / ".factory" / "agents").mkdir(parents=True)
@@ -125,7 +149,8 @@ class TestAgents:
 class TestEngineHelpers:
     def test_routes(self) -> None:
         routes = load_routes()
-        assert set(routes) == {"bug", "small", "medium", "large"}
+        assert set(routes) == {"bug", "small", "medium", "large", "analysis"}
+        assert routes["analysis"] == ["analyst", "gate:approval", "deliver"]
         assert routes["bug"][0] == "implement" and routes["bug"][-1] == "deliver"
         assert "gate:approval" in routes["medium"]
 
@@ -176,4 +201,21 @@ def _full_context() -> dict[str, object]:
         "verify_failures": [],
         "round": 0,
         "history": ["triage: ok"],
+        "feedback": ["Split UC-002"],
+        "requirements": {
+            "path": "docs/requirements",
+            "file": "docs/requirements/use-cases.yaml",
+            "mode": "update",
+            "exists": True,
+            "affected": [
+                {
+                    "id": "UC-001",
+                    "title": "Add numbers",
+                    "status": "active",
+                    "acceptance_criteria": [{"id": "UC-001-AC1", "text": "2+2=4"}],
+                }
+            ],
+            "version": 2,
+            "summary": "changed UC-001",
+        },
     }

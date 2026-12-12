@@ -34,6 +34,8 @@ uv run mypy
 - Runtime: `runtime.mode` container (default) | host. Engine tests pass `runtime=HostRuntime()` (or a recording runtime); CLI e2e tests write `runtime: {mode: host}`. Container code is tested with a fake `docker` binary (`tests/unit/test_containers.py`); real-Docker tests are marked `docker` and need `FACTORY_DOCKER_TESTS=1`.
 - Paths an agent sees come from `Executor.agent_path` (`/workspace`, `/factory/...`); host-side reads use `AgentRequest.host_*`.
 - Bump `TOOLCHAIN_REV` in `containers/images.py` when the toolchain Dockerfile changes.
+- Living requirements (M3): the LLM edits only `use-cases.yaml`; everything else comes from `requirements/generate.py`. Generated Excalidraw IDs contain `:`; user-drawn elements don't and are always kept. Output must stay byte-stable (`test_regenerate_is_stable`). Engine scenarios: `tests/integration/test_requirements_flow.py`.
+- Every agent template must show `answers` (a stage that asks must see the answer on re-run; see `test_every_agent_sees_the_developers_answers`).
 - Coverage: ≥ 80% overall, ≥ 90% for new orchestration code.
 - Branches: `feature/m<N>-<name>`; Conventional Commits (`feat(scope): …`).
 

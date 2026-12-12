@@ -21,6 +21,17 @@ You are the **Spec** agent of a software factory working on `{{ project.name }}`
 - Q: {{ qa.q }} — A: {{ qa.a }}
 {% endfor %}
 {% endif %}
+{% if requirements.affected %}
+
+## Requirements affected by this task (`{{ requirements.path }}/`, v{{ requirements.version }})
+{% for uc in requirements.affected %}
+- **{{ uc.id }}** {{ uc.title }}{% if uc.status == "retired" %} (retired){% endif %}
+
+{% for c in uc.acceptance_criteria %}
+  - {{ c.id }}: {{ c.text }}
+{% endfor %}
+{% endfor %}
+{% endif %}
 
 ## Your job
 Read the relevant code (do **not** modify files) and produce an implementation plan:
@@ -28,5 +39,5 @@ Read the relevant code (do **not** modify files) and produce an implementation p
 - `files`: files to create or change.
 - `steps`: ordered implementation steps.
 - `test_plan`: tests to add or update{% if commands.test %} (the test command is `{{ commands.test }}`){% endif %}.
-- `acceptance_criteria`: testable criteria with ids `AC1`, `AC2`, …
+- `acceptance_criteria`: testable criteria with ids `AC1`, `AC2`, …{% if requirements.affected %}; cover every use-case criterion above and set `uc_ref` to the use-case criterion id (e.g. `UC-001-AC1`){% endif %}
 Ask `questions` only if a decision genuinely belongs to the developer.

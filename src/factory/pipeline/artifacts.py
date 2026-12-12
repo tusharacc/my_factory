@@ -94,6 +94,15 @@ class VerifyReport(Artifact):
         return [r for r in self.results if r.status == "FAIL"]
 
 
+class AnalystReport(Artifact):
+    summary: str = Field(description="What changed in the requirements, in one paragraph")
+    rationale: str = Field(default="", description="Why; becomes the CHANGELOG entry text")
+    # Filled in by the engine from the validated YAML, not by the agent:
+    version: int = 0
+    affected: list[str] = []
+    diff_summary: str = ""
+
+
 class DeliverySummary(Artifact):
     pr_title: str = Field(max_length=120)
     pr_body: str
@@ -106,6 +115,7 @@ ARTIFACTS: dict[str, type[Artifact]] = {
     "review_report": ReviewReport,
     "verify_report": VerifyReport,
     "delivery_summary": DeliverySummary,
+    "analyst_report": AnalystReport,
 }
 
 

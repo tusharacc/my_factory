@@ -7,3 +7,4 @@ bug:    [implement, review_loop, verify_loop, deliver]
 small:  [analyst?, implement, review_loop, verify_loop, deliver]
 medium: [analyst, gate:approval, spec, implement, review_loop, verify_loop, deliver]
 large:  [analyst, gate:approval, spec, implement, review_loop, verify_loop, deliver]
+analysis: [analyst, gate:approval, deliver]  # factory analyze (no triage)

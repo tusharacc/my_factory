@@ -1,10 +1,10 @@
-"""Project and task commands (M1): add, remove, projects, run, list, status, answer,
-retry, cancel, logs."""
+"""Project and task commands: add, remove, projects, run, list, status, answer, retry, cancel,
+logs (M1); approve, revise, analyze (M3)."""
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 from rich.console import Console
@@ -25,12 +25,14 @@ from factory.core.projects import (
 from factory.core.tasks import (
     TaskError,
     answer,
+    approve,
     cancel,
     create_task,
     get_task,
     list_tasks,
     pending_questions,
     prepare_retry,
+    request_changes,
 )
 from factory.git.repo import Workspace
 from factory.pipeline.engine import Engine, EngineBusy
@@ -94,6 +96,23 @@ def _after_run(db: Database, task_id: str, status: TaskStatus) -> None:
             for q in pending_questions(task):
                 console.print(f"  #{q.id} {q.text}")
             console.print(f'Answer with: [bold]factory answer {task.id} "…"[/bold]')
+        elif status == TaskStatus.AWAITING_APPROVAL:
+            waiting = [e for e in task.events if e.type == "task.awaiting_approval"]
+            payload = waiting[-1].payload if waiting else {}
+            console.print(
+                f"[yellow]{task.id} is waiting for your approval of the requirements[/yellow]"
+            )
+            if payload.get("affected"):
+                console.print(f"  affected: {', '.join(payload['affected'])}")
+            if payload.get("path"):
+                console.print(
+                    f"  review:   {payload['path']}  (README.md, use-cases/, "
+                    "diagrams/*.excalidraw — open at excalidraw.com)"
+                )
+            console.print(
+                f"Approve: [bold]factory approve {task.id}[/bold]   "
+                f'Request changes: [bold]factory revise {task.id} "…"[/bold]'
+            )
         elif status == TaskStatus.FAILED:
             console.print(
                 f"[red]{task.id} failed.[/red] Inspect: factory status {task.id} · "
@@ -101,6 +120,16 @@ def _after_run(db: Database, task_id: str, status: TaskStatus) -> None:
             )
         else:
             console.print(f"{task.id}: {_style(status)}")
+
+
+def _resolve_project(s: Any, project: str | None) -> Any:
+    """A project by id/name, or by path (registered on the fly); default: the current repo."""
+    if project and Path(project).expanduser().is_dir():
+        target = Path(project).expanduser()
+        return find_by_path(s, target) or register(s, target, watched=False)[0]
+    if project:
+        return get_project(s, project)
+    return find_by_path(s, Path.cwd()) or register(s, Path.cwd(), watched=False)[0]
 
 
 def register_commands(app: typer.Typer) -> None:
@@ -176,16 +205,77 @@ def register_commands(app: typer.Typer) -> None:
         paths, db = _db(home)
         try:
             with db.session() as s:
-                if project and Path(project).expanduser().is_dir():
-                    target = Path(project).expanduser()
-                    proj = find_by_path(s, target) or register(s, target, watched=False)[0]
-                elif project:
-                    proj = get_project(s, project)
-                else:
-                    proj = find_by_path(s, Path.cwd()) or register(s, Path.cwd(), watched=False)[0]
+                proj = _resolve_project(s, project)
                 task = create_task(s, proj, text, size=size)
                 task_id = task.id
                 console.print(f"[bold]{task_id}[/bold] queued for {proj.name}: {task.title}")
+        except (ProjectError, TaskError) as exc:
+            raise _fail(str(exc)) from exc
+        if not no_start:
+            _execute(paths, db, task_id)
+
+    @app.command("approve")
+    def approve_cmd(
+        task_id: str,
+        no_resume: Annotated[bool, typer.Option("--no-resume")] = False,
+        home: HomeOpt = None,
+    ) -> None:
+        """Approve a task's requirements and continue it."""
+        paths, db = _db(home)
+        try:
+            with db.session() as s:
+                task = get_task(s, task_id)
+                approve(s, task)
+                task_id = task.id
+            console.print(f"[green]✓[/green] requirements approved for {task_id}")
+        except TaskError as exc:
+            raise _fail(str(exc)) from exc
+        if not no_resume:
+            _execute(paths, db, task_id)
+
+    @app.command("revise")
+    def revise_cmd(
+        task_id: str,
+        comments: Annotated[str, typer.Argument(help="What should change in the requirements.")],
+        no_resume: Annotated[bool, typer.Option("--no-resume")] = False,
+        home: HomeOpt = None,
+    ) -> None:
+        """Request changes to a task's requirements; the Analyst revises them."""
+        paths, db = _db(home)
+        try:
+            with db.session() as s:
+                task = get_task(s, task_id)
+                request_changes(s, task, comments)
+                task_id = task.id
+            console.print(f"[green]✓[/green] sent back to the Analyst: {task_id}")
+        except TaskError as exc:
+            raise _fail(str(exc)) from exc
+        if not no_resume:
+            _execute(paths, db, task_id)
+
+    @app.command("analyze")
+    def analyze_cmd(
+        project: Annotated[
+            str | None, typer.Argument(help="Project id/name/path (default: this repo).")
+        ] = None,
+        no_start: Annotated[bool, typer.Option("--no-start", help="Only queue it.")] = False,
+        home: HomeOpt = None,
+    ) -> None:
+        """Reverse-engineer a project's requirements (use cases + diagrams) into a draft PR."""
+        paths, db = _db(home)
+        try:
+            with db.session() as s:
+                proj = _resolve_project(s, project)
+                task = create_task(
+                    s,
+                    proj,
+                    "Analyze the codebase and document its requirements\n\n"
+                    "Reverse-engineer use cases, actors and sequence diagrams for "
+                    f"{proj.name} into the living requirements.",
+                    size=TaskSize.ANALYSIS,
+                )
+                task_id = task.id
+                console.print(f"[bold]{task_id}[/bold] queued: analyze {proj.name}")
         except (ProjectError, TaskError) as exc:
             raise _fail(str(exc)) from exc
         if not no_start:
@@ -235,7 +325,8 @@ def register_commands(app: typer.Typer) -> None:
                 )
                 console.print(f"  branch: {task.branch or '—'}   result: {task.pr_url or '—'}")
                 if task.route:
-                    console.print(f"  route: triage → {' → '.join(task.route)}")
+                    steps = task.route if task.size == "analysis" else ["triage", *task.route]
+                    console.print(f"  route: {' → '.join(steps)}")
                 t = Table("stage", "try", "backend", "status", "secs", "note", box=None)
                 for r in task.stage_runs:
                     secs = (
@@ -260,6 +351,11 @@ def register_commands(app: typer.Typer) -> None:
                     console.print(t)
                 for q in pending_questions(task):
                     console.print(f"[yellow]  ? #{q.id} ({q.stage}) {q.text}[/yellow]")
+                if task.status == TaskStatus.AWAITING_APPROVAL:
+                    console.print(
+                        f"[yellow]  requirements await approval: factory approve {task.id}"
+                        f' · factory revise {task.id} "…"[/yellow]'
+                    )
                 failed = [e for e in task.events if e.type == "task.failed"]
                 if task.status == TaskStatus.FAILED and failed:
                     console.print(f"[red]  error: {failed[-1].payload.get('error')}[/red]")

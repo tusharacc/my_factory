@@ -53,6 +53,17 @@ Acceptance criteria:
 - {{ r.criterion_id }}: {{ r.evidence }}
 {% endfor %}
 {% endif %}
+{% if requirements.affected %}
+
+## Requirements affected by this task (`{{ requirements.path }}/`, v{{ requirements.version }})
+{% for uc in requirements.affected %}
+- **{{ uc.id }}** {{ uc.title }}{% if uc.status == "retired" %} (retired){% endif %}
+
+{% for c in uc.acceptance_criteria %}
+  - {{ c.id }}: {{ c.text }}
+{% endfor %}
+{% endfor %}
+{% endif %}
 
 ## Rules
 - Make the smallest correct change that follows the project's conventions.

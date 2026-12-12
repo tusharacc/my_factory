@@ -111,6 +111,23 @@ class Workspace:
         git("reset", "--hard", "--quiet", cwd=self.path)
         git("clean", "-fdq", cwd=self.path)
 
+    def read_at(self, rev: str, rel: str) -> str | None:
+        """A file's content at ``rev``, or None if it doesn't exist there."""
+        try:
+            return git("show", f"{rev}:{rel}", cwd=self.path, strip=False)
+        except GitError:
+            return None
+
+    def revert_paths(self, rels: list[str]) -> None:
+        """Discard uncommitted changes to just these paths (tracked or untracked)."""
+        for rel in rels:
+            if git("ls-files", "--", rel, cwd=self.path):
+                git("checkout", "HEAD", "--", rel, cwd=self.path)
+            else:
+                target = self.path / rel
+                if target.is_file() or target.is_symlink():
+                    target.unlink()
+
     def reset_to(self, sha: str) -> None:
         git("reset", "--hard", "--quiet", sha, cwd=self.path)
         git("clean", "-fdq", cwd=self.path)

@@ -380,7 +380,14 @@ def test_host_requests_keep_guard_rails(tmp_path: Path) -> None:
     claude = ClaudeBackend().command(_req(tmp_path, sandboxed=False, writes=True))
     assert "--allowedTools" in claude and "--dangerously-skip-permissions" not in claude
     read_only = ClaudeBackend().command(_req(tmp_path, sandboxed=True, writes=False))
-    assert "--dangerously-skip-permissions" not in read_only
+    assert "--dangerously-skip-permissions" in read_only  # verify must run tests
+    host_ro = _req(tmp_path, sandboxed=False, writes=False)
+    host_ro.allowed_commands = ["pytest -q"]
+    argv = ClaudeBackend().command(host_ro)
+    tools = argv[argv.index("--allowedTools") + 1]
+    assert "Bash(pytest -q:*)" in tools and "Edit" not in tools
+    g_ro = GeminiBackend().command(_req(tmp_path, sandboxed=True, writes=False))
+    assert g_ro[g_ro.index("--approval-mode") + 1] == "yolo"
     codex = CodexBackend().command(_req(tmp_path, sandboxed=False, writes=True))
     assert codex[codex.index("-s") + 1] == "workspace-write"
     gemini = GeminiBackend().command(_req(tmp_path, sandboxed=False, writes=True))
