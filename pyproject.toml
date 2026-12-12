@@ -1,0 +1,64 @@
+[project]
+name = "my-factory"
+version = "0.1.0"
+description = "Local multi-LLM software factory: role-based agents in Docker, living requirements, local dashboard."
+readme = "README.md"
+requires-python = ">=3.12"
+authors = [{ name = "Tushar Saurabh" }]
+dependencies = [
+    "typer>=0.12",
+    "rich>=13.7",
+    "pydantic>=2.7",
+    "ruamel.yaml>=0.18",
+    "sqlalchemy>=2.0.30",
+    "alembic>=1.13",
+]
+
+[project.scripts]
+factory = "factory.cli.app:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.2",
+    "pytest-cov>=5.0",
+    "ruff>=0.5",
+    "mypy>=1.10",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/factory"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q --strict-markers"
+markers = [
+    "docker: needs a running Docker daemon",
+]
+
+[tool.coverage.run]
+source = ["factory"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+packages = ["factory"]
+mypy_path = "src"
+plugins = ["pydantic.mypy"]
