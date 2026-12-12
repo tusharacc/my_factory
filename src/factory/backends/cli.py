@@ -105,11 +105,20 @@ class CodexBackend(Backend):
 
 
 class GeminiBackend(Backend):
+    """gemini CLI >= 0.73. Auth comes from the user's own setup (GEMINI_API_KEY or login).
+
+    ``--skip-trust``: task workspaces are fresh clones the factory created, which gemini would
+    otherwise refuse to run in headlessly.
+    """
+
     name = "gemini"
 
     def command(self, req: AgentRequest) -> list[str]:
         argv = [
             "gemini",
+            "--skip-trust",
+            "--output-format",
+            "json",
             "--approval-mode",
             "auto_edit" if req.writes_code else "default",
             "-p",
@@ -118,3 +127,28 @@ class GeminiBackend(Backend):
         if req.model:
             argv += ["-m", req.model]
         return argv
+
+    @staticmethod
+    def _json(stdout: str) -> dict[str, object] | None:
+        start = stdout.find("{")
+        if start < 0:
+            return None
+        try:
+            data = json.loads(stdout[start:])
+        except json.JSONDecodeError:
+            return None
+        return data if isinstance(data, dict) else None
+
+    def final_message(self, result: ExecResult, req: AgentRequest) -> str:
+        data = self._json(result.stdout)
+        return str(data.get("response") or "") if data else result.stdout
+
+    def classify(self, result: ExecResult) -> ErrorKind:
+        kind = super().classify(result)
+        data = self._json(result.stdout)
+        if data and data.get("error"):
+            err = data["error"]
+            text = json.dumps(err) if not isinstance(err, str) else err
+            inner = super().classify(ExecResult(1, text, text, result.seconds))
+            return inner if kind is ErrorKind.NONE else kind
+        return kind

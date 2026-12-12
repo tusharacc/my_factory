@@ -71,10 +71,33 @@ class TestCodex:
 
 
 class TestGemini:
-    def test_approval_modes(self, tmp_path: Path) -> None:
-        assert "auto_edit" in GeminiBackend().command(req(tmp_path))
-        assert "default" in GeminiBackend().command(req(tmp_path, writes=False))
-        assert "yolo" not in GeminiBackend().command(req(tmp_path))
+    def test_command(self, tmp_path: Path) -> None:
+        argv = GeminiBackend().command(req(tmp_path, model="gemini-3.8-flash"))
+        assert argv[:2] == ["gemini", "--skip-trust"]
+        assert argv[argv.index("--output-format") + 1] == "json"
+        assert argv[argv.index("--approval-mode") + 1] == "auto_edit"
+        assert argv[argv.index("-m") + 1] == "gemini-3.8-flash"
+        ro = GeminiBackend().command(req(tmp_path, writes=False))
+        assert ro[ro.index("--approval-mode") + 1] == "default"
+        assert "yolo" not in argv
+
+    def test_final_message_from_json(self, tmp_path: Path) -> None:
+        payload = json.dumps({"session_id": "s", "response": '{"a": 1}'})
+        r = ExecResult(0, "Ripgrep is not available.\n" + payload, "", 1)
+        assert GeminiBackend().classify(r) is ErrorKind.NONE
+        assert GeminiBackend().final_message(r, req(tmp_path)) == '{"a": 1}'
+
+    def test_json_error_is_classified(self) -> None:
+        out = json.dumps({"error": {"message": "Please set an Auth method", "code": 41}})
+        assert GeminiBackend().classify(ExecResult(0, out, "", 1)) is ErrorKind.OTHER
+        quota = json.dumps({"error": {"message": "Resource exhausted: quota"}})
+        assert GeminiBackend().classify(ExecResult(1, quota, "", 1)) is ErrorKind.RATE_LIMIT
+        login = json.dumps({"error": {"message": "Manual authorization is required"}})
+        assert GeminiBackend().classify(ExecResult(0, login, "", 1)) is ErrorKind.AUTH
+
+    def test_plain_output_passthrough(self, tmp_path: Path) -> None:
+        r = ExecResult(0, "plain", "", 1)
+        assert GeminiBackend().final_message(r, req(tmp_path)) == "plain"
 
 
 @pytest.mark.parametrize(
