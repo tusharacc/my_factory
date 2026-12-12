@@ -2,7 +2,7 @@
 
 A local, multi-LLM software factory. You hand it a coding task for any project on your Mac. A pipeline of role-based agents (triage → analyst → spec → implement → review → verify) runs it inside an isolated Docker container, using Claude, Codex, Gemini or a local Ollama model for each role. The result is a reviewed, tested **draft pull request**, plus living requirements (use cases, use-case and sequence diagrams in Excalidraw) that are kept up to date on every iteration.
 
-> **Status: milestone M2 (containers).** Every task runs in its own Docker container (a per-project image plus the factory toolchain), with the real claude/codex/gemini CLIs, and ends in a draft PR (or a local branch for repos without a GitHub remote). See the [roadmap](#roadmap).
+> **Status: milestone M3 (living requirements).** Every task runs in its own Docker container with the real claude/codex/gemini CLIs and ends in a draft PR. Medium and large tasks first update the project's use cases and Excalidraw diagrams and wait for your approval. See the [roadmap](#roadmap).
 
 - Requirements: [`docs/requirements/REQUIREMENTS.md`](docs/requirements/REQUIREMENTS.md)
 - Design: [`docs/design/DESIGN.md`](docs/design/DESIGN.md)
@@ -40,6 +40,9 @@ factory doctor --deep   # Docker, toolchain image, and a one-word prompt to each
 | `factory cancel <task>` | Stop at the next checkpoint |
 | `factory logs <task> [--stage S]` | Agent logs (secrets redacted) |
 | `factory add [PATH]` / `remove` / `projects` | Register, unregister, list projects |
+| `factory approve <task>` / `revise <task> "<comments>"` | Approve the requirements, or send them back to the Analyst |
+| `factory analyze [PROJECT]` | Reverse-engineer a project's requirements into a PR (always asks for approval) |
+| `factory requirements check\|render [DIR]` | Validate `use-cases.yaml`, or regenerate the Markdown/diagrams after editing it by hand |
 | `factory login <backend>` / `doctor [--deep]` | Connect an LLM backend for containers / check everything |
 | `factory image build [PROJECT]` | Build (or confirm up to date) a project's image |
 | `factory cleanup [--all] [--workspaces]` | Remove containers kept after failures (and finished clones) |
@@ -54,7 +57,8 @@ During development, run the CLI as `bin/factory …` (a wrapper that works even 
 ```
 triage ─► [analyst]¹ ─► [spec]² ─► implement ─► review ⇄ fix (≤3) ─► verify ⇄ fix (≤3) ─► deliver
 ```
-- **Triage** checks clarity (may ask you questions) and picks the route by size: `bug` → implement…; `medium/large` add **spec**. ¹Analyst and the approval gate are recorded as *skipped* until M3.
+- **Triage** checks clarity (may ask you questions) and picks the route by size: `bug` → implement…; ¹`small` runs the Analyst when behaviour changes; ²`medium/large` run the Analyst, the **approval gate** and **spec**.
+- **Analyst** (living requirements): updates `docs/requirements/use-cases.yaml` (it edits nothing else). The factory then validates it, bumps the version and records history, and generates everything else (see below). For medium/large tasks the task stops in `awaiting_approval`: read `README.md` and `use-cases/*.md`, open `diagrams/*.excalidraw` (at excalidraw.com, or the dashboard in M4), then run `factory approve <task>` or `factory revise <task> "what to change"`. Affected use cases and their acceptance criteria flow into spec, implement, review and verify, and the PR lists them.
 - Each task works in an **isolated clone** at `~/.factory/workspaces/<task>` on branch `factory/<task>-<slug>`, based on the GitHub default branch. Your checkout is never touched.
 - Every stage's output is a JSON artifact validated against a schema; one corrective retry, then the role's **fallback backend** (auth/rate-limit errors fall back immediately; daily caps are enforced).
 - Review must use a different model than implement. Read-only stages that modify files are reverted.
@@ -62,6 +66,20 @@ triage ─► [analyst]¹ ─► [spec]² ─► implement ─► review ⇄ fix
 - **Containers** (default, `runtime.mode: container`): image = project base (`.factory.yaml` image → `.devcontainer` → `Dockerfile` → detected stack) + factory toolchain layer (git, private Node, pinned CLIs, non-root user). The container `factory-<task>` mounts only the task clone, the task directory, credential volumes and a per-project cache. No GitHub token and no Docker socket go in; capabilities are dropped and CPU/memory are limited. `commands.setup` runs once per container. The container is stopped while waiting for your answer, removed when done, and kept after a failure for inspection. Inside it, agents run with full autonomy.
 - **Host mode** (`runtime: {mode: host}`): no Docker; CLI guard rails instead. Codex uses its `workspace-write` sandbox; claude auto-accepts edits but may only use whitelisted tools (plus `commands.test/lint/setup`); gemini auto-accepts edits only.
 - Artifacts, prompts and logs live in `~/.factory/tasks/<task>/`.
+
+### Living requirements (per project, in the repo)
+
+```
+docs/requirements/
+  use-cases.yaml                 # source of truth (the only file the LLM edits)
+  README.md                      # index of actors and use cases
+  use-cases/UC-###.md            # Cockburn-style detailed use cases
+  diagrams/use-case.excalidraw   # use-case diagram
+  diagrams/seq-UC-###.excalidraw # one sequence diagram per use case
+  diagrams/sequences/UC-###.mmd  # Mermaid version (renders on GitHub)
+  CHANGELOG.md                   # one entry per iteration (task, added/changed/retired, why)
+```
+Use-case IDs are never reused: removed behaviour is `status: retired` (shown grey and dashed). You can rearrange or restyle the diagrams in Excalidraw and add your own notes. The next regeneration keeps those edits; new elements are placed in free space. Start a project's requirements with `factory analyze`.
 
 Customize an agent by copying `src/factory/agents/<role>.md` to `<repo>/.factory/agents/` or `~/.factory/agents/`.
 
@@ -136,7 +154,7 @@ Dry-run the CLI without LLMs: `FACTORY_FAKE_SCRIPT=script.yaml factory run …` 
 | **M0** ✅ | Scaffold: config, state dir, DB + migrations, CLI, tests |
 | **M1** ✅ | Core pipeline on host: projects, tasks, isolated clones, engine, claude/codex/gemini adapters, draft PR delivery |
 | **M2** ✅ | Containers: per-project images, per-task containers, credential volumes, `factory login`, `factory doctor` |
-| M3 | Living requirements: use-case YAML, Excalidraw layout engines, Analyst stage, approval gate, `factory analyze` |
+| **M3** ✅ | Living requirements: use-case YAML, Excalidraw layout engines, Analyst stage, approval gate, `factory analyze` |
 | M4 | Server + dashboard (FastAPI, SSE, React, Excalidraw editor) |
 | M5 | GitHub issue intake, comments/answers, `/factory` Claude Code skill, restricted network |
 | M6 | Learning, metering caps/fallbacks/stats, local (code-assistant/Ollama) backend, launchd |

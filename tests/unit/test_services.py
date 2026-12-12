@@ -221,3 +221,21 @@ class TestGitHelpers:
                 body="b",
                 github=FakeGitHub(),
             )
+
+
+def test_stack_falls_back_to_source_files(tmp_path: Path) -> None:
+    from factory.core.projects import detect_stack
+    from tests.conftest import sh
+
+    repo = tmp_path / "loose"
+    repo.mkdir()
+    (repo / "calc.py").write_text("x = 1\n")
+    (repo / "test_calc.py").write_text("x = 1\n")
+    (repo / "notes.js").write_text("1\n")
+    assert detect_stack(repo) == ["python"]  # not a git repo: files on disk
+    sh("git", "init", "-q", cwd=repo)
+    sh("git", "add", "calc.py", cwd=repo)
+    assert detect_stack(repo) == ["python"]
+    (repo / "package.json").write_text("{}")
+    assert detect_stack(repo) == ["node"]  # manifests win
+    assert detect_stack(tmp_path / "missing") == []

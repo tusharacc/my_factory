@@ -46,6 +46,7 @@ class TaskSize(StrEnum):
     SMALL = "small"
     MEDIUM = "medium"
     LARGE = "large"
+    ANALYSIS = "analysis"  # `factory analyze`: reverse-engineer requirements only
 
 
 class _Model(BaseModel):
@@ -86,6 +87,7 @@ class RoleConfig(_Model):
 
 class PipelineConfig(_Model):
     fix_rounds: int = Field(default=3, ge=0, le=10)
+    # Sizes that pause for requirements approval. `analysis` tasks always do.
     approval_gate: list[TaskSize] = [TaskSize.MEDIUM, TaskSize.LARGE]
     allow_same_review_backend: bool = False
 

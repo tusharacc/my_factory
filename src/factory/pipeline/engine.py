@@ -13,7 +13,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from importlib.resources import files
@@ -41,13 +41,15 @@ from factory.core.models import (
     utcnow,
 )
 from factory.core.paths import FactoryPaths
-from factory.core.tasks import emit
+from factory.core.projects import detect_stack
+from factory.core.tasks import APPROVAL_STAGE, emit
 from factory.git.delivery import DeliveryError, GhCli, GitHubClient, deliver
 from factory.git.repo import GitError, Workspace, create_workspace, github_slug
 from factory.metering import candidates, near_cap, over_cap
 from factory.pipeline.agents import AgentDef, AgentDefError, load_agent
 from factory.pipeline.artifacts import (
     ARTIFACTS,
+    AnalystReport,
     Artifact,
     ArtifactError,
     DeliverySummary,
@@ -59,11 +61,8 @@ from factory.pipeline.artifacts import (
     schema_json,
 )
 from factory.redact import redact
-
-M1_DEFERRED = {
-    "analyst": "living requirements arrive in M3",
-    "gate:approval": "the requirements approval gate arrives in M3",
-}
+from factory.requirements.generate import YAML_NAME, iterate
+from factory.requirements.schema import Requirements, RequirementsError, parse
 
 
 class StageFailed(Exception):
@@ -159,7 +158,8 @@ class Engine:
             task.status = TaskStatus.PREPARING
             emit(s, task, "task.preparing", runtime=cfg.runtime.mode)
             project_id, repo = project.id, Path(project.path)
-            stack = list(project.stack.get("languages", []))
+            stack = detect_stack(repo) or list(project.stack.get("languages", []))
+            analysis = task.size == TaskSize.ANALYSIS
         ws, base = self._workspace(task_id, cfg)
         runtime = self.runtime or runtime_for(cfg, self.paths, on_line=self._say)
         self._active[task_id] = runtime
@@ -182,14 +182,19 @@ class Engine:
             emit(s, task, "task.running", base=base)
         ctx = _Ctx(task_id=task_id, cfg=cfg, ws=ws, base=base, executor=executor)
 
-        triage = self._stage(ctx, "triage", Role.TRIAGE)
-        assert isinstance(triage, TriageReport)
+        triage: TriageReport | None = None
+        if not analysis:
+            found = self._stage(ctx, "triage", Role.TRIAGE)
+            assert isinstance(found, TriageReport)
+            triage = found
         route = self._route(ctx, triage)
 
         for step in route:
             self._check_cancelled(task_id)
-            if step.rstrip("?") in M1_DEFERRED or step in M1_DEFERRED:
-                self._skip(ctx, step.rstrip("?"), M1_DEFERRED[step.rstrip("?")])
+            if step.rstrip("?") == "analyst":
+                self._analyst(ctx)
+            elif step == "gate:approval":
+                self._gate(ctx)
             elif step == "spec":
                 self._stage(ctx, "spec", Role.SPEC)
             elif step == "implement":
@@ -203,19 +208,118 @@ class Engine:
             else:
                 raise StageFailed(f"unknown route step {step!r}")
 
-    def _route(self, ctx: _Ctx, triage: TriageReport) -> list[str]:
+    def _route(self, ctx: _Ctx, triage: TriageReport | None) -> list[str]:
         routes = load_routes()
         with self.db.session() as s:
             task = self._task(s, ctx.task_id)
-            size = TaskSize(task.size) if task.size else triage.size
+            if task.size:
+                size = TaskSize(task.size)
+            else:
+                assert triage is not None
+                # only `factory analyze` creates analysis tasks
+                size = TaskSize.MEDIUM if triage.size == TaskSize.ANALYSIS else triage.size
             task.size = size.value
             if not task.route:
                 route = routes[size.value]
-                if not triage.behaviour_change:
+                if triage is not None and not triage.behaviour_change:
                     route = [r for r in route if not r.endswith("?")]
                 task.route = route
                 emit(s, task, "task.routed", size=size.value, route=route)
             return list(task.route)
+
+    # ------------------------------------------------------ living requirements
+
+    def _req_rel(self, ctx: _Ctx) -> str:
+        return ctx.cfg.requirements.path.strip("/")
+
+    def _base_requirements(self, ctx: _Ctx) -> Requirements | None:
+        raw = ctx.ws.read_at(ctx.base, f"{self._req_rel(ctx)}/{YAML_NAME}")
+        if raw is None:
+            return None
+        try:
+            return parse(raw)
+        except RequirementsError as exc:
+            self._say(f"  ⚠ existing {YAML_NAME} is invalid ({exc}); treating it as new")
+            return None
+
+    def _analyst(self, ctx: _Ctx) -> None:
+        """Update use-cases.yaml (agent), then validate and regenerate everything (code)."""
+        rel = self._req_rel(ctx)
+        base = self._base_requirements(ctx)
+
+        def finish(artifact: Artifact) -> str | None:
+            assert isinstance(artifact, AnalystReport)
+            outside = [f for f in ctx.ws.changed_files() if not f.startswith(rel + "/")]
+            if outside:
+                ctx.ws.revert_paths(outside)
+                self._say(f"  ⚠ analyst may only edit {rel}/; reverted {outside}")
+            if not (ctx.ws.path / rel / YAML_NAME).exists():
+                return f"you did not write {rel}/{YAML_NAME}"
+            try:
+                result = iterate(
+                    ctx.ws.path / rel,
+                    base=base,
+                    task_id=ctx.task_id,
+                    rationale=artifact.rationale or artifact.summary,
+                )
+            except RequirementsError as exc:
+                return f"{rel}/{YAML_NAME} is invalid: {exc}"
+            artifact.version = result.version
+            artifact.affected = result.diff.affected
+            artifact.diff_summary = result.diff.summary()
+            self._say(f"  requirements v{result.version}: {artifact.diff_summary}")
+            return None
+
+        with self.db.session() as s:
+            feedback = [
+                q.answer
+                for q in self._task(s, ctx.task_id).questions
+                if q.stage == APPROVAL_STAGE and q.answer
+            ]
+        self._stage(ctx, "analyst", Role.ANALYST, extra={"feedback": feedback}, post=finish)
+
+    def _gate(self, ctx: _Ctx) -> None:
+        """Pause medium/large/analysis tasks until the developer approves (AC-ANL-9)."""
+        with self.db.session() as s:
+            task = self._task(s, ctx.task_id)
+            size = TaskSize(task.size) if task.size else None
+            runs = [
+                r
+                for r in task.stage_runs
+                if r.stage == APPROVAL_STAGE and r.status != StageStatus.SUPERSEDED
+            ]
+            if runs and runs[-1].status in (StageStatus.SUCCEEDED, StageStatus.SKIPPED):
+                return
+        if size != TaskSize.ANALYSIS and size not in ctx.cfg.pipeline.approval_gate:
+            self._skip(ctx, APPROVAL_STAGE, f"not required for {size} tasks")
+            return
+        report = self._latest_of(ctx.task_id, "analyst", AnalystReport)
+        if report is not None and not report.affected:
+            self._skip(ctx, APPROVAL_STAGE, "requirements unchanged")
+            return
+        rel = self._req_rel(ctx)
+        with self.db.session() as s:
+            task = self._task(s, ctx.task_id)
+            if not runs:
+                task.stage_runs.append(
+                    StageRun(
+                        stage=APPROVAL_STAGE,
+                        status=StageStatus.WAITING,
+                        head_before=ctx.ws.head(),
+                    )
+                )
+            task.status = TaskStatus.AWAITING_APPROVAL
+            task.current_stage = APPROVAL_STAGE
+            emit(
+                s,
+                task,
+                "task.awaiting_approval",
+                affected=report.affected if report else [],
+                path=str(ctx.ws.path / rel),
+            )
+        summary = report.diff_summary if report else ""
+        self._say(f"⏸ requirements need your approval ({summary})\n   review: {ctx.ws.path / rel}")
+        raise _Wait()
 
     def _review_loop(self, ctx: _Ctx) -> None:
         rounds = ctx.cfg.pipeline.fix_rounds
@@ -264,8 +368,13 @@ class Engine:
         *,
         agent_role: str | None = None,
         extra: dict[str, Any] | None = None,
+        post: Callable[[Artifact], str | None] | None = None,
     ) -> Artifact:
-        """Run (or resume past) one stage and return its artifact."""
+        """Run (or resume past) one stage and return its artifact.
+
+        ``post`` runs after a valid artifact, before the commit; returning an error message
+        rejects the attempt like an invalid artifact (corrective retry, then fallback).
+        """
         done = self._done_artifact(ctx.task_id, stage)
         if done is not None:
             return done
@@ -303,6 +412,7 @@ class Engine:
                     choice.fallback,
                     correction,
                     extra or {},
+                    post,
                 )
                 if isinstance(outcome, Artifact):
                     return outcome
@@ -329,6 +439,7 @@ class Engine:
         is_fallback: bool,
         correction: str | None,
         extra: dict[str, Any],
+        post: Callable[[Artifact], str | None] | None = None,
     ) -> Artifact | tuple[ErrorKind | str, str]:
         backend = self.backends.get(backend_name)
         model = _model_name(ctx.cfg, backend_name)
@@ -437,6 +548,16 @@ class Engine:
             if agent.meta.writes_code:
                 ctx.ws.reset_to(head_before)
             self._ask(ctx, stage, artifact.questions)
+        if post is not None:
+            problem = post(artifact)
+            if problem:
+                self._finish_run(run_id, StageStatus.FAILED, error=f"rejected: {problem[:300]}")
+                if agent.meta.writes_code:
+                    ctx.ws.reset_to(head_before)
+                self._say(f"  ⚠ {stage} output rejected: {problem[:200]}")
+                return _ARTIFACT_ERROR, problem
+            # the hook may have filled engine-owned fields
+            artifact_path.write_text(artifact.model_dump_json(indent=2), encoding="utf-8")
         if agent.meta.writes_code:
             summary = getattr(artifact, "summary", "") or stage
             ctx.ws.commit_all(
@@ -530,6 +651,16 @@ class Engine:
                 "|---|---|---|",
                 *rows,
             ]
+        req = self._latest_of(ctx.task_id, "analyst", AnalystReport)
+        if req and req.affected:
+            rel = self._req_rel(ctx)
+            links = ", ".join(f"[{uc}]({rel}/use-cases/{uc}.md)" for uc in req.affected)
+            lines += [
+                "",
+                f"**Requirements v{req.version}** (`{rel}/`): {req.diff_summary}",
+                "",
+                f"Affected use cases: {links}",
+            ]
         review = self._latest_of(ctx.task_id, "review-", ReviewReport)
         if review and review.findings:
             lines += ["", "**Open review findings**"]
@@ -582,9 +713,42 @@ class Engine:
             "verify_failures": [],
             "round": 0,
             "history": [],
+            "feedback": [],
+            "requirements": self._requirements_context(task, ctx),
         }
         base.update(extra)
         return base
+
+    def _requirements_context(self, task: Task, ctx: _Ctx) -> dict[str, Any]:
+        rel = self._req_rel(ctx)
+        current = ctx.ws.path / rel / YAML_NAME
+        report = self._latest_of(task.id, "analyst", AnalystReport)
+        affected: list[dict[str, Any]] = []
+        if report and report.affected and current.exists():
+            try:
+                req = parse(current.read_text(encoding="utf-8"))
+            except RequirementsError:
+                req = None
+            if req is not None:
+                affected = [
+                    {
+                        "id": u.id,
+                        "title": u.title,
+                        "status": u.status,
+                        "acceptance_criteria": [c.model_dump() for c in u.acceptance_criteria],
+                    }
+                    for u in req.use_cases
+                    if u.id in report.affected
+                ]
+        return {
+            "path": rel,
+            "file": f"{rel}/{YAML_NAME}",
+            "mode": "reverse" if task.size == TaskSize.ANALYSIS else "update",
+            "exists": current.exists(),
+            "affected": affected,
+            "version": report.version if report else 0,
+            "summary": report.diff_summary if report else "",
+        }
 
     def _latest_of[A: Artifact](self, task_id: str, prefix: str, model: type[A]) -> A | None:
         with self.db.session() as s:
@@ -729,6 +893,7 @@ def _model_for_stage(stage: str) -> type[Artifact]:
         return ARTIFACTS["implement_report"]
     by_head: dict[str, type[Artifact]] = {
         "triage": TriageReport,
+        "analyst": AnalystReport,
         "spec": Spec,
         "review": ReviewReport,
         "verify": VerifyReport,

@@ -111,6 +111,48 @@ def answer(
     return pending
 
 
+APPROVAL_STAGE = "approval"
+
+
+def _waiting_gate(task: Task) -> StageRun:
+    if task.status != TaskStatus.AWAITING_APPROVAL:
+        raise TaskError(f"task {task.id} is not awaiting approval (status: {task.status})")
+    run = latest_run(task, APPROVAL_STAGE)
+    if run is None or run.status != StageStatus.WAITING:
+        raise TaskError(f"task {task.id} has no pending approval")
+    return run
+
+
+def approve(session: Session, task: Task, *, via: str = "cli") -> None:
+    """Approve the requirements; the task continues with the next stage."""
+    run = _waiting_gate(task)
+    run.status, run.ended_at = StageStatus.SUCCEEDED, utcnow()
+    task.status = TaskStatus.QUEUED
+    emit(session, task, "task.approved", via=via)
+
+
+def request_changes(session: Session, task: Task, comment: str, *, via: str = "cli") -> None:
+    """Send the requirements back to the Analyst with the developer's comments (AC-ANL-9)."""
+    if not comment.strip():
+        raise TaskError("say what should change")
+    run = _waiting_gate(task)
+    run.status, run.ended_at = StageStatus.SUPERSEDED, utcnow()
+    analyst = latest_run(task, "analyst")
+    if analyst is not None and analyst.status == StageStatus.SUCCEEDED:
+        analyst.status = StageStatus.SUPERSEDED
+    task.questions.append(
+        Question(
+            stage=APPROVAL_STAGE,
+            text="Requested changes to the requirements",
+            answer=comment.strip(),
+            answered_via=via,
+            answered_at=utcnow(),
+        )
+    )
+    task.status = TaskStatus.QUEUED
+    emit(session, task, "task.changes_requested", via=via, comment=comment.strip())
+
+
 def cancel(session: Session, task: Task) -> None:
     if task.status in TERMINAL:
         raise TaskError(f"task {task.id} is already {task.status}")
