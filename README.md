@@ -2,14 +2,14 @@
 
 A local, multi-LLM software factory. You hand it a coding task for any project on your Mac. A pipeline of role-based agents (triage → analyst → spec → implement → review → verify) runs it inside an isolated Docker container, using Claude, Codex, Gemini or a local Ollama model for each role. The result is a reviewed, tested **draft pull request**, plus living requirements (use cases, use-case and sequence diagrams in Excalidraw) that are kept up to date on every iteration.
 
-> **Status: milestone M1 (core pipeline, host mode).** Tasks run end to end on the host with real claude/codex/gemini CLIs and end in a draft PR (or a local branch for repos without a GitHub remote). Containers arrive in M2. See the [roadmap](#roadmap).
+> **Status: milestone M2 (containers).** Every task runs in its own Docker container (a per-project image plus the factory toolchain), with the real claude/codex/gemini CLIs, and ends in a draft PR (or a local branch for repos without a GitHub remote). See the [roadmap](#roadmap).
 
 - Requirements: [`docs/requirements/REQUIREMENTS.md`](docs/requirements/REQUIREMENTS.md)
 - Design: [`docs/design/DESIGN.md`](docs/design/DESIGN.md)
 
 ## Tech stack
 
-Python 3.12 · Typer + Rich (CLI) · Pydantic v2 (config/artifacts) · SQLAlchemy 2 + Alembic on SQLite (WAL) · uv (env/packaging) · pytest, ruff, mypy (strict). Coming next: FastAPI server, Docker SDK, React + Vite + Excalidraw dashboard.
+Python 3.12 · Typer + Rich (CLI) · Pydantic v2 (config/artifacts) · SQLAlchemy 2 + Alembic on SQLite (WAL) · Docker (via the `docker` CLI) · uv (env/packaging) · pytest, ruff, mypy (strict). Coming next: FastAPI server, React + Vite + Excalidraw dashboard.
 
 ## Quick start
 
@@ -19,7 +19,14 @@ Python 3.12 · Typer + Rich (CLI) · Pydantic v2 (config/artifacts) · SQLAlchem
 ./start.sh --no-test  # skip checks
 ```
 
-Prerequisites: [uv](https://docs.astral.sh/uv/), git, and Docker Desktop (needed from M2). For the LLM backends: the `claude`, `codex` and `gemini` CLIs (logged in inside containers via `factory login`, M2).
+Prerequisites: [uv](https://docs.astral.sh/uv/), git, `gh` and Docker Desktop. The LLM CLIs are installed *inside* the containers, so you only need accounts. Connect them once:
+
+```bash
+factory login claude    # paste a token from `claude setup-token` (stored 0600 in ~/.factory/secrets)
+factory login codex     # imports ~/.codex/auth.json into a Docker volume (--device: log in in a container)
+factory login gemini    # uses GEMINI_API_KEY from your environment (--interactive: OAuth in a container)
+factory doctor --deep   # Docker, toolchain image, and a one-word prompt to each backend
+```
 
 ## Commands
 
@@ -33,13 +40,16 @@ Prerequisites: [uv](https://docs.astral.sh/uv/), git, and Docker Desktop (needed
 | `factory cancel <task>` | Stop at the next checkpoint |
 | `factory logs <task> [--stage S]` | Agent logs (secrets redacted) |
 | `factory add [PATH]` / `remove` / `projects` | Register, unregister, list projects |
+| `factory login <backend>` / `doctor [--deep]` | Connect an LLM backend for containers / check everything |
+| `factory image build [PROJECT]` | Build (or confirm up to date) a project's image |
+| `factory cleanup [--all] [--workspaces]` | Remove containers kept after failures (and finished clones) |
 | `factory init`, `config show/validate`, `db upgrade/status` | Setup and inspection |
 
 Task IDs can be shortened to any unique part (e.g. `a3f9`). All commands accept `--home DIR` (or `FACTORY_HOME`).
 
 During development, run the CLI as `bin/factory …` (a wrapper that works even when macOS hides the editable-install file; see Troubleshooting).
 
-## How a task runs (M1)
+## How a task runs
 
 ```
 triage ─► [analyst]¹ ─► [spec]² ─► implement ─► review ⇄ fix (≤3) ─► verify ⇄ fix (≤3) ─► deliver
@@ -49,15 +59,16 @@ triage ─► [analyst]¹ ─► [spec]² ─► implement ─► review ⇄ fix
 - Every stage's output is a JSON artifact validated against a schema; one corrective retry, then the role's **fallback backend** (auth/rate-limit errors fall back immediately; daily caps are enforced).
 - Review must use a different model than implement. Read-only stages that modify files are reverted.
 - **Deliver**: the Foreman writes the PR title/body, plus a factory report (stages, backends, open findings, PASS/FAIL table). The branch is pushed and a **draft PR** is opened with `gh`. Repos without a GitHub remote get a local branch instead. No force-push, never the default branch, never merge.
-- **Host-mode guard rails** (until containers in M2): codex runs in its `workspace-write` sandbox, claude auto-accepts edits but only whitelisted tools (plus your `commands.test/lint/setup`), gemini auto-accepts edits only.
+- **Containers** (default, `runtime.mode: container`): image = project base (`.factory.yaml` image → `.devcontainer` → `Dockerfile` → detected stack) + factory toolchain layer (git, private Node, pinned CLIs, non-root user). The container `factory-<task>` mounts only the task clone, the task directory, credential volumes and a per-project cache. No GitHub token and no Docker socket go in; capabilities are dropped and CPU/memory are limited. `commands.setup` runs once per container. The container is stopped while waiting for your answer, removed when done, and kept after a failure for inspection. Inside it, agents run with full autonomy.
+- **Host mode** (`runtime: {mode: host}`): no Docker; CLI guard rails instead. Codex uses its `workspace-write` sandbox; claude auto-accepts edits but may only use whitelisted tools (plus `commands.test/lint/setup`); gemini auto-accepts edits only.
 - Artifacts, prompts and logs live in `~/.factory/tasks/<task>/`.
 
 Customize an agent by copying `src/factory/agents/<role>.md` to `<repo>/.factory/agents/` or `~/.factory/agents/`.
 
 ## Configuration
 
-- **Global**: `~/.factory/config.yaml`: server port (4600), concurrency, container limits, GitHub polling, per-backend daily caps, role → backend mapping with fallbacks.
-- **Per project** (optional): `<repo>/.factory.yaml`: roles, commands (setup/test/lint), image, container limits, network policy, branch prefix, requirements path. Machine-wide keys (`server`, `github`, `limits.max_concurrent_tasks`) are rejected there.
+- **Global**: `~/.factory/config.yaml`: server port (4600), concurrency, container limits, GitHub polling, per-backend daily caps, role → backend mapping with fallbacks, `runtime` (mode, `env_passthrough`, pinned toolchain versions).
+- **Per project** (optional): `<repo>/.factory.yaml`: roles, commands (setup/test/lint), image, runtime, container limits, network policy, branch prefix, requirements path. Machine-wide keys (`server`, `github`, `limits.max_concurrent_tasks`) are rejected there.
 
 Default roles: triage=gemini, analyst=claude, spec=claude, implement=codex, review=gemini (+claude second opinion), verify=claude, foreman=claude. Review must use a different backend from implement unless `pipeline.allow_same_review_backend: true`.
 
@@ -113,6 +124,9 @@ Dry-run the CLI without LLMs: `FACTORY_FAKE_SCRIPT=script.yaml factory run …` 
 ## Troubleshooting
 
 - **`ModuleNotFoundError: No module named 'factory'`**: macOS marked the editable-install `.pth` file hidden, and Python 3.12.7+ ignores hidden `.pth` files. `uv run factory` re-applies the flag (a uv quirk), so use `bin/factory` or the global install. Fix with `./start.sh` or `chflags nohidden .venv/lib/python3.12/site-packages/*.pth`. Tests are unaffected (`pythonpath = ["src"]`).
+- **A backend keeps falling back** (e.g. `claude` → `codex, fallback`): run `factory doctor --deep`. Usually the backend isn't connected (`factory login …`), or `GEMINI_API_KEY` isn't exported in the shell that runs `factory`.
+- **Image build failed**: the full log is in `~/.factory/images/<tag>.build.log`.
+- **Docker isn't running**: the factory runs `open -a Docker` and waits 90 s; otherwise start Docker Desktop.
 - **Config error with exit code 2**: the message names the file and the field path (e.g. `roles.spec.backend`).
 
 ## Roadmap
@@ -121,7 +135,7 @@ Dry-run the CLI without LLMs: `FACTORY_FAKE_SCRIPT=script.yaml factory run …` 
 |---|---|
 | **M0** ✅ | Scaffold: config, state dir, DB + migrations, CLI, tests |
 | **M1** ✅ | Core pipeline on host: projects, tasks, isolated clones, engine, claude/codex/gemini adapters, draft PR delivery |
-| M2 | Containers: per-project images, per-task containers, credential volumes, `factory login`, `factory doctor` |
+| **M2** ✅ | Containers: per-project images, per-task containers, credential volumes, `factory login`, `factory doctor` |
 | M3 | Living requirements: use-case YAML, Excalidraw layout engines, Analyst stage, approval gate, `factory analyze` |
 | M4 | Server + dashboard (FastAPI, SSE, React, Excalidraw editor) |
 | M5 | GitHub issue intake, comments/answers, `/factory` Claude Code skill, restricted network |

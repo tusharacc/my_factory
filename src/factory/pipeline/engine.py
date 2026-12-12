@@ -22,8 +22,11 @@ from typing import Any
 
 from ruamel.yaml import YAML
 
-from factory.backends.base import AgentRequest, ErrorKind, Executor, HostExecutor
+from factory.backends.base import AgentRequest, ErrorKind, Executor
 from factory.backends.registry import BackendRegistry, BackendUnavailable
+from factory.containers.docker import DockerError
+from factory.containers.images import ImageError
+from factory.containers.runtime import Runtime, TaskEnv, runtime_for
 from factory.core.config import FactoryConfig, Role, TaskSize, load_config
 from factory.core.db import Database
 from factory.core.ids import slugify
@@ -92,9 +95,11 @@ class Engine:
     db: Database
     paths: FactoryPaths
     backends: BackendRegistry = field(default_factory=BackendRegistry.from_env)
-    executor: Executor = field(default_factory=HostExecutor)
     github: GitHubClient = field(default_factory=GhCli)
     on_event: Any = None  # optional callable(str) for live progress output
+    # None = chosen per project from config (runtime.mode: container | host)
+    runtime: Runtime | None = None
+    _active: dict[str, Runtime] = field(default_factory=dict, init=False, repr=False)
 
     # ------------------------------------------------------------------ public
 
@@ -115,10 +120,34 @@ class Engine:
             except KeyboardInterrupt:
                 self._fail(task_id, "interrupted by the developer")
                 raise
-            except (StageFailed, GitError, DeliveryError, AgentDefError) as exc:
+            except (
+                StageFailed,
+                GitError,
+                DeliveryError,
+                AgentDefError,
+                DockerError,
+                ImageError,
+            ) as exc:
                 self._fail(task_id, str(exc))
+            finally:
+                self._settle_runtime(task_id)
         with self.db.session() as s:
             return TaskStatus(s.get(Task, task_id).status)  # type: ignore[union-attr]
+
+    def _settle_runtime(self, task_id: str) -> None:
+        """Stop the container while waiting, remove it when finished, keep it on failure."""
+        runtime = self._active.pop(task_id, None)
+        if runtime is None:
+            return
+        with self.db.session() as s:
+            status = self._task(s, task_id).status
+        try:
+            if status in (TaskStatus.NEEDS_INPUT, TaskStatus.AWAITING_APPROVAL):
+                runtime.pause(task_id)
+            else:
+                runtime.release(task_id, keep=status == TaskStatus.FAILED)
+        except DockerError as exc:
+            self._say(f"  ⚠ container cleanup: {exc}")
 
     # ------------------------------------------------------------ orchestration
 
@@ -128,13 +157,30 @@ class Engine:
             project = task.project
             cfg = load_config(self.paths, Path(project.path))
             task.status = TaskStatus.PREPARING
-            emit(s, task, "task.preparing")
+            emit(s, task, "task.preparing", runtime=cfg.runtime.mode)
+            project_id, repo = project.id, Path(project.path)
+            stack = list(project.stack.get("languages", []))
         ws, base = self._workspace(task_id, cfg)
+        runtime = self.runtime or runtime_for(cfg, self.paths, on_line=self._say)
+        self._active[task_id] = runtime
+        task_dir = self.paths.tasks / task_id
+        task_dir.mkdir(parents=True, exist_ok=True)
+        executor = runtime.prepare(
+            TaskEnv(
+                task_id=task_id,
+                project_id=project_id,
+                repo=repo,
+                stack=stack,
+                workspace=ws.path,
+                task_dir=task_dir,
+                cfg=cfg,
+            )
+        )
         with self.db.session() as s:
             task = self._task(s, task_id)
             task.status = TaskStatus.RUNNING
             emit(s, task, "task.running", base=base)
-        ctx = _Ctx(task_id=task_id, cfg=cfg, ws=ws, base=base)
+        ctx = _Ctx(task_id=task_id, cfg=cfg, ws=ws, base=base, executor=executor)
 
         triage = self._stage(ctx, "triage", Role.TRIAGE)
         assert isinstance(triage, TriageReport)
@@ -312,15 +358,19 @@ class Engine:
             f"▶ {stage} ({backend_name}{', fallback' if is_fallback else ''}"
             f"{', attempt ' + str(n) if n > 1 else ''})"
         )
-        prompt = agent.render(**context) + _output_rules(model_cls, out_dir, correction)
+        agent_out = ctx.executor.agent_path(out_dir)
+        prompt = agent.render(**context) + _output_rules(model_cls, agent_out, correction)
         (in_dir / f"prompt-{n}.md").write_text(prompt, encoding="utf-8")
         (in_dir / "schema.json").write_text(schema_json(model_cls), encoding="utf-8")
         req = AgentRequest(
             role=agent.meta.role,
             stage=stage,
             prompt=prompt,
-            workspace=ctx.ws.path,
-            out_dir=out_dir,
+            workspace=ctx.executor.agent_path(ctx.ws.path),
+            out_dir=agent_out,
+            host_workspace=ctx.ws.path,
+            host_out_dir=out_dir,
+            sandboxed=ctx.executor.sandboxed,
             writes_code=agent.meta.writes_code,
             model=model,
             timeout_s=agent.meta.timeout_minutes * 60,
@@ -330,7 +380,7 @@ class Engine:
                 if c
             ],
         )
-        resp = backend.invoke(req, self.executor)
+        resp = backend.invoke(req, ctx.executor)
         raw = resp.raw
         log = log_dir / f"{stage}-{n}.log"
         log.write_text(
@@ -662,6 +712,7 @@ class _Ctx:
     cfg: FactoryConfig
     ws: Workspace
     base: str
+    executor: Executor
 
     def project_dir(self, engine: Engine) -> Path:
         with engine.db.session() as s:

@@ -9,7 +9,8 @@ A local, multi-LLM software factory: tasks for any repo run through role-based a
 ## Tech stack
 - Python 3.12, **uv** (not poetry: not installed), hatchling build, console script `factory`
 - Typer + Rich CLI · Pydantic v2 · SQLAlchemy 2 + Alembic on SQLite (WAL, FK on) · ruamel.yaml
-- Later: FastAPI + SSE (port **4600**), docker SDK, React + Vite + `@excalidraw/excalidraw`
+- Docker via the `docker` CLI (ADR-10), not the SDK
+- Later: FastAPI + SSE (port **4600**), React + Vite + `@excalidraw/excalidraw`
 - Tests: pytest (+cov), ruff, mypy `--strict`
 
 ## Commands
@@ -30,10 +31,13 @@ uv run mypy
 - Engine tests: `tests/integration/test_engine.py` (real git repos, `FakeBackend` per backend name, `FakeGitHub`, git `insteadOf` via `GIT_CONFIG_GLOBAL`). Prefer adding a scenario there over mocking.
 - Every built-in agent template must render with `StrictUndefined` (see `test_builtin_agents_render_with_full_context`); add new context keys to `Engine._context` defaults.
 - Agents/prompts/routes/schemas are data files, not code.
+- Runtime: `runtime.mode` container (default) | host. Engine tests pass `runtime=HostRuntime()` (or a recording runtime); CLI e2e tests write `runtime: {mode: host}`. Container code is tested with a fake `docker` binary (`tests/unit/test_containers.py`); real-Docker tests are marked `docker` and need `FACTORY_DOCKER_TESTS=1`.
+- Paths an agent sees come from `Executor.agent_path` (`/workspace`, `/factory/...`); host-side reads use `AgentRequest.host_*`.
+- Bump `TOOLCHAIN_REV` in `containers/images.py` when the toolchain Dockerfile changes.
 - Coverage: ≥ 80% overall, ≥ 90% for new orchestration code.
 - Branches: `feature/m<N>-<name>`; Conventional Commits (`feat(scope): …`).
 
 ## Quirks
 - macOS sets the hidden flag on `.venv/**/*.pth` (re-applied by `uv run <entrypoint>` and other uv runs); Python 3.12.7 then skips them. pytest uses `pythonpath = ["src"]`; `start.sh` runs `chflags nohidden`; the flag gets re-applied unpredictably, so always run the CLI as `bin/factory` (sets PYTHONPATH=src).
 - The `.gitignore` came from a template: it ignores `public`, `lib/`, `build/`, `secrets/`, `*.db`. Watch for this when adding `dashboard/public` (M4).
-- Host `gemini` CLI is 0.3.3 (old); containers install current CLIs. Host credentials don't work in containers → credential volumes + `factory login` (ADR-3).
+- Containers pin claude 2.1.346 / codex 0.177.3 / gemini 0.73.0. claude's npm package ships a native binary (the wrapper handles native and JS). Host credentials don't work in containers → `factory login` (ADR-3/11). Gemini needs `GEMINI_API_KEY` exported (zshrc); a Claude Code session started earlier won't have it, so run live tests via `zsh -ic`.

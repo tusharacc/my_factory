@@ -33,6 +33,8 @@ def scripted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home: FactoryPaths
     script = tmp_path / "script.yaml"
     script.write_text(SCRIPT)
     monkeypatch.setenv(ENV_FAKE, str(script))
+    home.home.mkdir(parents=True, exist_ok=True)
+    home.config_file.write_text("runtime: {mode: host}\n")
 
 
 def test_full_cli_flow(scripted: None, local_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:

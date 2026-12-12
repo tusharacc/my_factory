@@ -1,0 +1,219 @@
+"""Where agents run: on the host (M1) or in a per-task container (M2, design §8.2).
+
+A runtime prepares an :class:`Executor` for a task and manages its lifecycle:
+``prepare`` → (``pause`` while waiting for the developer) → ``release``.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Protocol
+
+from factory.backends.base import ExecResult, Executor, HostExecutor
+from factory.containers.docker import Docker, DockerError
+from factory.containers.images import AGENT_UID, CACHE_DIR, CRED_DIRS, ImageBuilder
+from factory.core.config import FactoryConfig
+from factory.core.paths import FactoryPaths
+
+WORKSPACE = Path("/workspace")
+FACTORY_DIR = Path("/factory")
+CLAUDE_TOKEN_FILE = "claude.token"
+
+
+def container_name(task_id: str) -> str:
+    return f"factory-{task_id}"
+
+
+def cred_volume(backend: str) -> str:
+    return f"factory-cred-{backend}"
+
+
+def cache_volume(project_id: str) -> str:
+    return f"factory-cache-{project_id}"
+
+
+@dataclass
+class TaskEnv:
+    task_id: str
+    project_id: str
+    repo: Path
+    stack: list[str]
+    workspace: Path  # host path of the task clone
+    task_dir: Path  # host path of ~/.factory/tasks/<id>
+    cfg: FactoryConfig
+
+
+class Runtime(Protocol):
+    def prepare(self, env: TaskEnv) -> Executor: ...
+    def pause(self, task_id: str) -> None: ...
+    def release(self, task_id: str, *, keep: bool) -> None: ...
+
+
+class HostRuntime:
+    """Agents run directly on the host with each CLI's own guard rails (ADR-8)."""
+
+    def prepare(self, env: TaskEnv) -> Executor:
+        return HostExecutor()
+
+    def pause(self, task_id: str) -> None:
+        pass
+
+    def release(self, task_id: str, *, keep: bool) -> None:
+        pass
+
+
+@dataclass
+class DockerExecutor:
+    """Runs agent commands with ``docker exec`` inside a task container."""
+
+    docker: Docker
+    name: str
+    mounts: dict[Path, Path]  # host → container
+    env: dict[str, str] = field(default_factory=dict)
+    sandboxed: bool = True
+
+    def agent_path(self, host_path: Path) -> Path:
+        host_path = host_path.resolve()
+        for host, inside in self.mounts.items():
+            try:
+                return inside / host_path.relative_to(host.resolve())
+            except ValueError:
+                continue
+        raise DockerError(f"{host_path} is not mounted into {self.name}")
+
+    def exec_argv(self, argv: list[str], cwd: Path, timeout_s: int) -> list[str]:
+        args = [self.docker.binary, "exec", "-i", "-w", str(cwd)]
+        for k in sorted(self.env):
+            args += ["-e", k]  # value comes from our process env, never the command line
+        # coreutils `timeout` inside the container kills the agent and its children.
+        return [*args, self.name, "timeout", "-k", "10", str(timeout_s), *argv]
+
+    def run(self, argv: list[str], *, stdin: str | None, cwd: Path, timeout_s: int) -> ExecResult:
+        start = time.monotonic()
+        try:
+            proc = subprocess.run(
+                self.exec_argv(argv, cwd, timeout_s),
+                input=stdin,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s + 60,
+                env={**os.environ, **self.env},
+            )
+        except subprocess.TimeoutExpired as exc:
+            return ExecResult(
+                -9, _text(exc.stdout), _text(exc.stderr), time.monotonic() - start, timed_out=True
+            )
+        code = proc.returncode
+        return ExecResult(
+            code, proc.stdout, proc.stderr, time.monotonic() - start, timed_out=code == 124
+        )
+
+
+def _text(v: str | bytes | None) -> str:
+    if v is None:
+        return ""
+    return v.decode(errors="replace") if isinstance(v, bytes) else v
+
+
+@dataclass
+class ContainerRuntime:
+    paths: FactoryPaths
+    docker: Docker = field(default_factory=Docker)
+    on_line: Callable[[str], None] | None = None
+
+    def prepare(self, env: TaskEnv) -> Executor:
+        self.docker.ensure_running(on_wait=self.on_line)
+        name = container_name(env.task_id)
+        mounts = {env.workspace: WORKSPACE, env.task_dir: FACTORY_DIR}
+        exec_env = self._credentials_env(env.cfg)
+        state = self.docker.container_state(name)
+        if state is None:
+            image = ImageBuilder(self.docker, self.paths.home / "images").project_image(
+                env.project_id, env.repo, env.cfg, env.stack, on_line=self.on_line
+            )
+            self.docker.create(self.create_args(env, name, image, mounts))
+            self.docker.start(name)
+            self._setup(env, name, mounts, exec_env)
+        elif state != "running":
+            self.docker.start(name)
+        return DockerExecutor(self.docker, name, mounts, exec_env)
+
+    def create_args(
+        self, env: TaskEnv, name: str, image: str, mounts: dict[Path, Path]
+    ) -> list[str]:
+        lim = env.cfg.limits.container
+        args = [
+            "--name",
+            name,
+            "--label",
+            f"factory.task={env.task_id}",
+            "--label",
+            f"factory.project={env.project_id}",
+            "--user",
+            f"{AGENT_UID}:{AGENT_UID}",
+            "--cpus",
+            str(lim.cpus),
+            "--memory",
+            lim.memory,
+            "--pids-limit",
+            "1024",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--add-host",
+            "host.docker.internal:host-gateway",
+            "-w",
+            str(WORKSPACE),
+        ]
+        for host, inside in mounts.items():
+            args += ["-v", f"{host.resolve()}:{inside}"]
+        for backend, path in CRED_DIRS.items():
+            args += ["-v", f"{cred_volume(backend)}:{path}"]
+        args += ["-v", f"{cache_volume(env.project_id)}:{CACHE_DIR}"]
+        return [*args, image, "sleep", "infinity"]
+
+    def _credentials_env(self, cfg: FactoryConfig) -> dict[str, str]:
+        env = {k: os.environ[k] for k in cfg.runtime.env_passthrough if os.environ.get(k)}
+        token = self.paths.secrets / CLAUDE_TOKEN_FILE
+        if "CLAUDE_CODE_OAUTH_TOKEN" not in env and token.exists():
+            env["CLAUDE_CODE_OAUTH_TOKEN"] = token.read_text(encoding="utf-8").strip()
+        return env
+
+    def _setup(
+        self, env: TaskEnv, name: str, mounts: dict[Path, Path], exec_env: dict[str, str]
+    ) -> None:
+        cmd = env.cfg.commands.setup
+        if not cmd:
+            return
+        if self.on_line:
+            self.on_line(f"setup: {cmd}")
+        res = DockerExecutor(self.docker, name, mounts, exec_env).run(
+            ["sh", "-c", cmd], stdin=None, cwd=WORKSPACE, timeout_s=1800
+        )
+        if res.exit_code != 0:
+            tail = (res.stderr or res.stdout).strip()[-800:]
+            raise DockerError(f"setup command failed ({cmd}): {tail}")
+
+    def pause(self, task_id: str) -> None:
+        self.docker.stop(container_name(task_id))
+
+    def release(self, task_id: str, *, keep: bool) -> None:
+        name = container_name(task_id)
+        if keep:
+            self.docker.stop(name)
+        else:
+            self.docker.remove(name)
+
+
+def runtime_for(
+    cfg: FactoryConfig, paths: FactoryPaths, on_line: Callable[[str], None] | None = None
+) -> Runtime:
+    if cfg.runtime.mode == "host":
+        return HostRuntime()
+    return ContainerRuntime(paths, on_line=on_line)
