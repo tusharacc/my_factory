@@ -1,0 +1,572 @@
+# My Factory — Technical Design
+
+| | |
+|---|---|
+| **Status** | Draft v1 — Phase 2 (Architect) for review |
+| **Date** | 2026-12-12 |
+| **Input** | [`docs/requirements/REQUIREMENTS.md`](../requirements/REQUIREMENTS.md) (Draft v1, defaults accepted) |
+
+---
+
+## 0. Spike results (run 2026-12-12)
+
+These were checked by experiment before designing, on Docker 29.10.1, aarch64, 12 CPUs.
+
+| # | Question | Result | Design consequence |
+|---|---|---|---|
+| S1 | Do the CLIs install in a Linux arm64 container? | ✅ `node:20-bookworm-slim` + npm: codex 0.177.3, gemini 0.73.0, claude 2.1.346 | One shared **factory toolchain layer** |
+| S2 | Codex auth in a container using a copy of `~/.codex/auth.json` | ✅ `codex exec` answered "OK" | Copy-in works, but the file holds refresh tokens → see S5 |
+| S3 | Gemini auth in a container using a copy of `~/.gemini/oauth_creds.json` | ❌ "Manual authorization is required" (the host CLI is 0.3.3 with an old settings schema; its creds aren't usable by 0.73) | **Can't reuse host creds** → log in once *inside* a container |
+| S4 | Claude auth in a container | ❌ "Not logged in" as expected (the macOS creds are in the Keychain) | Same: log in inside a container, or use `claude setup-token` |
+| S5 | Do tokens get rewritten? | Codex `auth.json` carries `tokens` + `last_refresh`; Gemini carries `refresh_token`/`expiry_date` | Creds must live somewhere **writable and persistent** → Docker **credential volumes** (ADR-3) |
+| S6 | Headless/structured output | claude `-p --output-format json`; codex `exec --json --output-schema F -o F`; gemini `-p -o json --approval-mode yolo` (in-container version) | Adapters standardise on "write the artifact file + JSON stdout" |
+| S7 | code-assistant non-interactive? | `ca --pipeline --req-file` triggers the first turn and then **enters the REPL** | Needs a small `--non-interactive` (exit-after-run, auto-approve in sandbox) patch in code-assistant (M6) |
+| S8 | Do git worktrees work inside a container? | Analysis: a worktree's `.git` is a file pointing to the *host* absolute path of the main repo, which doesn't exist in the container | Use an **isolated local clone** per task instead (ADR-1) |
+
+The spike image `factory-spike` is still on the machine; `docker rmi factory-spike` removes it.
+
+---
+
+## 1. Architecture overview
+
+```mermaid
+flowchart LR
+  subgraph Host[macOS host]
+    CLI[factory CLI<br/>typer] -->|HTTP| API
+    CC[Claude Code /factory skill] -->|HTTP| API
+    subgraph Server[factory server - one process]
+      API[FastAPI REST + SSE]
+      RUN[Task Runner<br/>asyncio workers]
+      WATCH[GitHub Watcher]
+      DIAG[Diagram Builder<br/>python]
+      API --- RUN
+      WATCH --> RUN
+      RUN --> DIAG
+    end
+    UI[Dashboard<br/>React + Vite + Excalidraw] -->|HTTP/SSE| API
+    DB[(SQLite<br/>~/.factory/factory.db)]
+    FS[(~/.factory/<br/>workspaces, tasks, logs)]
+    GH[gh CLI<br/>host-only credentials]
+    Server --- DB
+    Server --- FS
+    RUN --> GH
+    WATCH --> GH
+  end
+  subgraph Docker[Docker Desktop]
+    TC1[task container<br/>project image]
+    TC2[task container<br/>project image]
+    CV[(credential volumes<br/>claude / codex / gemini)]
+    CV -.mounted.-> TC1
+    CV -.mounted.-> TC2
+  end
+  RUN -->|docker SDK: create / exec / rm| Docker
+  TC1 -->|HTTPS| LLM[(Anthropic / OpenAI / Google)]
+  TC1 -->|host.docker.internal:11434| OLL[Ollama on host]
+  GH --> GitHub[(GitHub)]
+```
+
+**Key principles**
+1. **Orchestrator, not agent.** The server never runs an LLM tool loop itself. It prepares context, runs a CLI agent inside the task container, validates the artifact, and moves the state machine on.
+2. **The host holds the power.** GitHub credentials, pushing, PRs and comments stay on the host. Containers get only the workspace, task files, and LLM credentials.
+3. **Data, not code.** Agents, prompts, routes, and artifact schemas are files you can edit.
+4. **Everything is resumable.** All state lives in SQLite plus files; each stage is a checkpoint.
+
+---
+
+## 2. Technology choices
+
+| Concern | Choice | Why |
+|---|---|---|
+| Language (core) | Python 3.12 | Matches code-assistant (shared ideas/code); good subprocess/docker/yaml libraries |
+| Packaging | Poetry, console script `factory` (installed with `pipx install -e .`) | User preference; global command |
+| CLI | Typer + Rich | Same as code-assistant |
+| API/server | FastAPI + Uvicorn, SSE via `sse-starlette` | Async, typed, simple streaming |
+| Models/validation | Pydantic v2 (artifact models → JSON Schema export) | One source for validation *and* `codex --output-schema` |
+| DB | SQLite (WAL) via SQLAlchemy 2.0 + Alembic migrations | Local, zero-ops, migratable |
+| Containers | `docker` Python SDK | Typed control of build/create/exec/logs |
+| YAML | `ruamel.yaml` (round-trip) | Keeps comments/order in user-edited YAML |
+| Templating | Jinja2 | Prompts, use-case markdown, PR bodies |
+| Dashboard | React 18 + TypeScript + Vite, TanStack Query, `@excalidraw/excalidraw` | Excalidraw is a React component |
+| Diagram generation | **Pure Python layout engine** writing `.excalidraw` JSON (ADR-2) | Deterministic, stable IDs, no DOM/Node needed |
+| GitHub | `gh` CLI subprocess (`gh api`, `gh pr create`) | Already authenticated; token never handled by us |
+| Tests | pytest, pytest-asyncio, coverage; Vitest + Playwright for the UI | User's preferred stack |
+
+---
+
+## 3. Repository layout (`my_factory`)
+
+```
+my_factory/
+├── pyproject.toml
+├── start.sh
+├── src/factory/
+│   ├── cli/                 # typer app: run, list, status, answer, retry, cancel, logs,
+│   │                        #   add/remove/projects, analyze, login, doctor, server, cleanup, stats
+│   ├── server/              # FastAPI app, routes (projects, tasks, requirements, events), SSE hub
+│   ├── core/
+│   │   ├── config.py        # global + project config loading/merging (pydantic)
+│   │   ├── models.py        # SQLAlchemy ORM
+│   │   ├── store.py         # repositories / unit of work
+│   │   ├── states.py        # task & stage state machines
+│   │   └── events.py        # event bus → DB + SSE
+│   ├── pipeline/
+│   │   ├── engine.py        # route resolution, stage execution loop, resume
+│   │   ├── context.py       # builds the per-stage context bundle
+│   │   ├── artifacts.py     # pydantic artifact models + schema export + validation
+│   │   └── routes.yaml      # bug/small/medium/large stage lists + gates
+│   ├── agents/              # default agent definitions (markdown + frontmatter)
+│   │   ├── triage.md  analyst.md  spec.md  implement.md  review.md  verify.md  foreman.md
+│   ├── backends/
+│   │   ├── base.py          # Backend protocol
+│   │   ├── claude.py  codex.py  gemini.py  local.py  fake.py
+│   ├── containers/
+│   │   ├── images.py        # project image resolution, build, hash-based rebuild
+│   │   ├── toolchain/       # Dockerfile fragments for the factory toolchain layer
+│   │   ├── runtime.py       # task container lifecycle, exec, logs, limits
+│   │   ├── credentials.py   # credential volumes, `factory login`
+│   │   └── network.py       # egress proxy sidecar + allow-lists
+│   ├── git/
+│   │   ├── workspace.py     # isolated local clone per task, branch, commit
+│   │   └── delivery.py      # push, draft PR, PR body (host-side gh)
+│   ├── github/watcher.py    # poll labelled issues, comments, answers, attachments
+│   ├── requirements/
+│   │   ├── schema.py        # use-cases.yaml model
+│   │   ├── render_md.py     # UC-###.md from YAML via Jinja
+│   │   ├── mermaid.py       # .mmd export (for GitHub previews)
+│   │   ├── layout_usecase.py
+│   │   ├── layout_sequence.py
+│   │   ├── excalidraw.py    # element builders, merge-with-existing (stable IDs)
+│   │   └── diff.py          # semantic diff between two revisions
+│   ├── learning/feedback.py # mistake→correction extraction + retrieval
+│   └── metering.py          # invocation log, daily caps, fallbacks
+├── dashboard/               # React app (built into src/factory/server/static)
+├── tests/                   # unit / integration / e2e, fixtures/sample-repo
+└── docs/{requirements,design}/
+```
+
+**State home** (`~/.factory/`):
+```
+config.yaml            # global config
+secrets/claude.token   # optional, chmod 600 (if using setup-token)
+factory.db
+workspaces/<task-id>/  # isolated clone (mounted at /workspace)
+tasks/<task-id>/       # in/ (prompts, context, attachments), out/ (artifacts), logs/
+feedback/feedback.jsonl
+memory/<project-id>.md
+```
+
+---
+
+## 4. Configuration
+
+### 4.1 Global `~/.factory/config.yaml`
+```yaml
+server: { port: 4600, host: 127.0.0.1 }
+limits: { max_concurrent_tasks: 2, container: { cpus: 2, memory: 4g } }
+github: { poll_seconds: 180, label: factory }
+backends:
+  claude: { model: null, daily_cap: 50 }     # null = CLI default
+  codex:  { model: null, daily_cap: 50 }
+  gemini: { model: null, daily_cap: 50 }
+  local:  { model: qwen2.5-coder:14b, daily_cap: 1000, ollama_url: http://host.docker.internal:11434 }
+roles:
+  triage:    { backend: gemini, fallback: claude }
+  analyst:   { backend: claude, fallback: gemini }
+  spec:      { backend: claude, fallback: codex }
+  implement: { backend: codex,  fallback: claude }
+  review:    { backend: gemini, fallback: claude, second_opinion: claude }
+  verify:    { backend: claude, fallback: codex }
+  foreman:   { backend: claude, fallback: gemini }
+pipeline: { fix_rounds: 3, approval_gate: [medium, large] }
+network: { default: open }
+```
+
+### 4.2 Project `<repo>/.factory.yaml` (optional; deep-merged over global)
+```yaml
+roles: { implement: { backend: claude } }
+commands: { setup: "npm ci", test: "npm test", lint: "npm run lint" }
+image: { dockerfile: docker/dev.Dockerfile }   # or: { name: "python:3.12" }, or omit = auto
+limits: { container: { memory: 8g } }
+network: { mode: restricted, allow: [registry.npmjs.org, api.stripe.com] }
+branch_prefix: factory/
+requirements: { path: docs/requirements, approval_gate: [medium, large] }
+```
+
+Validated with pydantic. Errors report the field path (AC-5.4). `factory config show [--project]` prints the merged result.
+
+---
+
+## 5. Data model (SQLite)
+
+```mermaid
+erDiagram
+  PROJECT ||--o{ TASK : has
+  TASK ||--o{ STAGE_RUN : has
+  STAGE_RUN ||--o{ INVOCATION : makes
+  TASK ||--o{ QUESTION : raises
+  TASK ||--o{ EVENT : emits
+  TASK ||--o| GITHUB_LINK : "from issue"
+  PROJECT { text id PK; text name; text path; text remote; text default_branch; bool watched; text image_tag; text image_hash; json stack }
+  TASK { text id PK; text project_id FK; text title; text body; text source; text size; text status; text current_stage; text branch; text pr_url; text container_id; json route; datetime created_at; datetime updated_at }
+  STAGE_RUN { int id PK; text task_id FK; text stage; int attempt; text status; text backend; text model; text artifact_path; datetime started_at; datetime ended_at; text error }
+  INVOCATION { int id PK; int stage_run_id FK; text backend; text model; int exit_code; real seconds; bool fallback; date day }
+  QUESTION { int id PK; text task_id FK; text stage; text text; text answer; text answered_via; datetime asked_at; datetime answered_at }
+  EVENT { int id PK; text task_id FK; text type; json payload; datetime at }
+  GITHUB_LINK { text task_id PK; text repo; int issue_number; int last_comment_id }
+```
+
+Task IDs are short sortable IDs such as `t-20261212-a3f9`. `GITHUB_LINK(repo, issue_number)` is unique, which makes intake idempotent (AC-3.2).
+
+---
+
+## 6. Task lifecycle
+
+### 6.1 Task state machine
+```mermaid
+stateDiagram-v2
+  [*] --> queued
+  queued --> preparing: worker free & project lock acquired
+  preparing --> running: clone + image + container ready
+  running --> needs_input: agent raised question
+  needs_input --> running: answer received
+  running --> awaiting_approval: analyst done (gate)
+  awaiting_approval --> running: approved
+  awaiting_approval --> running: changes requested (re-run analyst)
+  running --> delivering: verify done
+  delivering --> done: PR opened
+  running --> failed: stage failed after retries & fallback
+  preparing --> failed
+  queued --> cancelled
+  running --> cancelled
+  needs_input --> cancelled
+  failed --> queued: retry [--from stage]
+```
+- While `needs_input` / `awaiting_approval`, the task container is **stopped** (not removed), which frees the concurrency slot. It is restarted on resume.
+- On server restart, `running`/`preparing` tasks are re-queued and resume at the first stage without a `succeeded` StageRun (AC-15.3).
+
+### 6.2 Routes (`pipeline/routes.yaml`)
+```yaml
+bug:    [triage, implement, review_loop, verify, deliver]
+small:  [triage, analyst?, implement, review_loop, verify, deliver]   # analyst? = only if triage says behaviour changes
+medium: [triage, analyst, gate:approval, spec, implement, review_loop, verify, deliver]
+large:  [triage, analyst, gate:approval, spec, implement, review_loop, verify, deliver]
+```
+`review_loop` = review → (HIGH/MEDIUM present? implement-fix → review)×≤3. `--size` skips triage's sizing, but triage still checks clarity.
+
+### 6.3 Foreman (ADR-4)
+Routing, retries, and fallbacks are **deterministic engine code**. The Foreman *LLM* is used only where judgment pays off:
+1. after a stage fails twice: decide `retry_with_hint | fallback_backend | ask_user | fail` (artifact `foreman_decision`);
+2. at delivery: write the PR title/body and the task summary.
+
+### 6.4 Sequence: a medium task from a GitHub issue
+```mermaid
+sequenceDiagram
+  participant GH as GitHub
+  participant W as Watcher
+  participant R as Runner
+  participant D as Docker
+  participant A as Agent CLI (in container)
+  participant U as Developer
+  W->>GH: gh api issues?labels=factory
+  W->>R: create task (idempotent) + comment "picked up"
+  R->>R: clone repo → ~/.factory/workspaces/t-…, branch factory/t-…
+  R->>D: ensure project image, create container (+cred volumes, limits)
+  loop each stage
+    R->>R: build context bundle → tasks/t-…/in/<stage>/
+    R->>D: exec backend CLI (prompt via stdin)
+    D->>A: run in /workspace
+    A-->>R: out/<stage>.json (+ code changes)
+    R->>R: validate schema, commit changes, record StageRun
+    alt questions.json present
+      R->>GH: comment question
+      U->>GH: reply
+      W->>R: answer → resume
+    end
+  end
+  R->>R: analyst done → awaiting_approval
+  U->>R: approve (dashboard / CLI / "/approve" comment)
+  R->>GH: git push (host), gh pr create --draft, comment PR link
+  R->>D: remove container
+```
+
+---
+
+## 7. Agents & backends
+
+### 7.1 Agent definition file (`agents/<role>.md`)
+```markdown
+---
+role: review
+writes_code: false            # read-only: engine verifies the workspace is unchanged afterwards
+output: review_report         # artifact model name → JSON schema
+timeout_minutes: 20
+context: [spec, diff, use_cases, memory, feedback]
+---
+You are the Review agent for {{ project.name }} …
+Write your result as JSON to /factory/out/review.json matching /factory/in/schema.json.
+If you need information from the developer, write /factory/out/questions.json and stop.
+```
+Lookup order: `<repo>/.factory/agents/<role>.md` → `~/.factory/agents/<role>.md` → built-in.
+
+### 7.2 Container mount contract
+| Path | Mode | Content |
+|---|---|---|
+| `/workspace` | rw (ro intent for read-only roles) | the task's isolated clone |
+| `/factory/in` | ro | `prompt.md`, `schema.json`, `context/` (spec, diff, use cases, memory, feedback, attachments) |
+| `/factory/out` | rw | artifact JSON, `questions.json`, optional notes |
+| `/home/agent/.claude`, `.codex`, `.gemini` | rw | credential volumes (ADR-3) |
+
+### 7.3 Backend protocol
+```python
+class Backend(Protocol):
+    name: str
+    def command(self, req: AgentRequest) -> list[str]: ...   # argv run via docker exec
+    def parse(self, result: ExecResult) -> AgentResponse: ...  # usage, final message, errors
+    def classify_error(self, result: ExecResult) -> ErrorKind  # AUTH | RATE_LIMIT | TIMEOUT | TOOL | OTHER
+```
+| Backend | Write roles | Read-only roles |
+|---|---|---|
+| claude | `claude -p --output-format json --dangerously-skip-permissions [--model M]` | `claude -p --output-format json --allowedTools Read,Grep,Glob,Write(/factory/out/**)` |
+| codex | `codex exec --json -C /workspace --dangerously-bypass-approvals-and-sandbox --output-schema /factory/in/schema.json -o /factory/out/last.txt [-m M]` | `codex exec … -s read-only` (artifact taken from `-o`/schema output) |
+| gemini | `gemini -p "" -o json --approval-mode yolo [-m M]` (prompt on stdin) | `gemini … --approval-mode default --allowed-tools read_file,glob,search_file_content,write_file` |
+| local | `ca --pipeline --non-interactive --req-file /factory/in/prompt.md` (after the M6 patch) | `ca --quick …` |
+| fake | scripted responses from fixtures (for tests) | |
+
+Bypassing permissions is acceptable **only because** the container is the sandbox: non-root, no Docker socket, resource-limited, optional egress allow-list. Read-only roles are enforced twice: by the CLI flags, and by the engine checking `git status --porcelain` after the stage (a dirty tree is reverted and the stage flagged).
+
+Exact flags are pinned per CLI version in `backends/*.py` and covered by contract tests (`factory doctor --deep` runs a one-token prompt per backend in a container).
+
+### 7.4 Artifacts (pydantic → JSON Schema)
+`TriageReport{clear, size, behaviour_change, questions[], summary}` ·
+`AnalystReport{changed_use_cases[], added[], retired[], rationale}` ·
+`Spec{approach, files[], steps[], test_plan[], acceptance_criteria[{id, uc_ref, text}]}` ·
+`ReviewReport{findings[{severity, file, line, issue, suggestion, uc_ref}], verdict}` ·
+`VerifyReport{results[{criterion_id, status: PASS|FAIL|MANUAL, evidence}], tests_run, verdict}` ·
+`ForemanDecision`, `DeliverySummary{pr_title, pr_body}` ·
+`Questions{questions[{id, text, options?}]}`.
+An invalid artifact → one corrective retry with the validation errors appended → otherwise the stage fails (AC-7.3).
+
+### 7.5 Metering & fallback
+Before each invocation: if `count(backend, today) >= daily_cap` → use the role's fallback (logged, `fallback=true`). On `RATE_LIMIT`/`AUTH` errors → fallback immediately. On `TIMEOUT`/`OTHER` → retry once, then fallback, then ask the Foreman. Warnings at 80% are published as events and shown in the dashboard and CLI (AC-14.2).
+
+---
+
+## 8. Containers
+
+### 8.1 Images
+```
+project image  = <base> + factory toolchain layer
+base           = project Dockerfile | .devcontainer | .factory.yaml image | auto (detected stack)
+toolchain      = node 20 (if missing), git, ca-certificates, claude/codex/gemini CLIs (pinned),
+                 user `agent` (uid 1000), /factory dirs
+tag            = factory/<project-id>:<sha256(inputs)[:12]>
+```
+- **Auto base by stack**: Node → `node:20-bookworm-slim`; Python → `python:3.12-slim`; Go → `golang:1.23`; Rust → `rust:1-slim`; Java → `eclipse-temurin:21`; mixed/unknown → `mcr.microsoft.com/devcontainers/base:bookworm`. All multi-arch.
+- **Rebuild** when the hash of (base spec, Dockerfile/devcontainer content, lockfiles, toolchain version) changes (AC-10.2). Builds stream to the dashboard.
+- `commands.setup` (e.g. `npm ci`) runs per task at container start, against **per-project cache volumes** (`factory-cache-<project>-npm`, `-pip`, …) (AC-10.4).
+
+### 8.2 Task container
+`docker create` with: the mounts in §7.2, `user=agent`, `cpus`, `mem_limit`, `pids_limit=512`, `cap_drop=ALL`, `security_opt=no-new-privileges`, `extra_hosts=host.docker.internal:host-gateway`, label `factory.task=<id>`. It runs `sleep infinity`; stages are `docker exec`s. It is removed on success; kept on failure until `factory cleanup` (AC-10.3).
+
+### 8.3 Credential volumes (ADR-3)
+- Volumes: `factory-cred-claude`, `factory-cred-codex`, `factory-cred-gemini`, mounted rw at the CLI's home config path.
+- **`factory login <backend>`** starts an interactive container with that volume, runs the CLI's own login (`claude` → `/login`, or `claude setup-token`; `codex login --device-auth`; `gemini` OAuth), and exits. Token refreshes persist naturally.
+- Bootstrap shortcut for codex: `factory login codex --import` copies `~/.codex/auth.json` in (proven to work in S2).
+- Concurrent refresh race: two task containers sharing a volume could both refresh. Mitigation: `max_concurrent_tasks` default 2, plus a per-backend `flock` wrapper around each invocation. Accepted as a low risk for v1.
+- The GitHub token is never mounted or passed in (AC-10.6).
+
+### 8.4 Network (AC-10.8)
+- `open` (default): bridge network.
+- `restricted`: the container joins an `internal` network with no route out; its only egress is a per-factory **egress proxy** sidecar (tinyproxy) with a domain allow-list (LLM API hosts + package registries + project additions). `HTTPS_PROXY`/`HTTP_PROXY` are set in the container (gemini also gets `--proxy`). It needs verification per CLI → an M5 spike.
+
+### 8.5 Docker availability (AC-10.9)
+A `docker.ping()` check at server start and before each task. If it fails: run `open -a Docker` and wait up to 90 s, otherwise fail the task with an actionable message.
+
+---
+
+## 9. Git workspace & delivery (ADR-1)
+
+1. `git clone --local --no-checkout <project.path> ~/.factory/workspaces/<task>` (objects are hard-linked, so it's fast and self-contained), then `git remote set-url origin <github-url>` and `git fetch origin <default_branch>`.
+2. `git checkout -b factory/<task>-<slug> origin/<default_branch>` (based on the **remote** default branch, not the user's local, possibly dirty state).
+3. After each write stage, the engine (host) runs `git add -A && git commit -m "factory(<stage>): <summary>"` using a factory author identity (`Factory <user.email>` with a `Co-authored-by: <backend>` trailer).
+4. Delivery (host): `git push -u origin <branch>` → `gh pr create --draft --title … --body-file …` → comment on the issue. Never force-push, never push the default branch, never merge (AC-11.3).
+5. Cleanup: when the PR is merged or closed (checked by the watcher) or on `factory cleanup`, delete the workspace and task container.
+
+The user's own checkout is never touched (AC-11.1).
+
+---
+
+## 10. Living requirements
+
+### 10.1 Source of truth: `docs/requirements/use-cases.yaml`
+```yaml
+version: 3                       # bumped every Analyst iteration
+system: { name: "Checkout Service" }
+actors:
+  - { id: A-customer, name: Customer, kind: primary }
+  - { id: A-payment, name: Payment Gateway, kind: system }
+use_cases:
+  - id: UC-001
+    title: Place order
+    status: active               # active | retired
+    primary_actor: A-customer
+    secondary_actors: [A-payment]
+    stakeholders: [{ who: Customer, interest: "Fast, correct charge" }]
+    preconditions: ["Cart is not empty"]
+    trigger: "Customer clicks Place order"
+    main_flow: ["System validates cart", "System requests payment", "System confirms order"]
+    extensions: [{ at: 2, condition: "Payment declined", steps: ["System shows error", "Return to step 1"] }]
+    postconditions: { success: ["Order persisted"], failure: ["No charge made"] }
+    acceptance_criteria: [{ id: UC-001-AC1, text: "Order is persisted only after payment succeeds" }]
+    nfr: ["p95 < 500ms"]
+    relations: [{ type: include, target: UC-004 }]
+    sequence:
+      participants: [{ id: customer, actor: A-customer }, { id: api, name: "Checkout API" }, { id: pay, actor: A-payment }]
+      steps:
+        - { from: customer, to: api, msg: "POST /orders" }
+        - { from: api, to: pay, msg: "charge(amount)" }
+        - alt:
+            - { when: "approved", steps: [{ from: pay, to: api, msg: "ok", reply: true }] }
+            - { when: "declined", steps: [{ from: pay, to: api, msg: "declined", reply: true }] }
+        - { from: api, to: customer, msg: "201 Created", reply: true }
+    history: [{ version: 3, task: t-20261212-a3f9, change: "Added declined-payment extension" }]
+```
+**The LLM edits only this YAML (ADR-5).** Everything else is generated, so formatting stays consistent and the template is guaranteed.
+
+### 10.2 Generation pipeline (deterministic, Python)
+```
+use-cases.yaml ──validate──► render_md ──► use-cases/UC-###.md      (Cockburn template)
+              ├────────────► mermaid   ──► diagrams/sequences/UC-###.mmd  (GitHub preview)
+              ├──► layout_usecase ──┐
+              └──► layout_sequence ─┴─► excalidraw.merge(existing) ──► diagrams/*.excalidraw
+              └──► CHANGELOG.md (append entry from AnalystReport)
+```
+- **Use-case diagram layout**: the system boundary rectangle; use cases as ellipses in a grid inside it, ordered by a primary-actor clustering heuristic; primary actors as stick-figure groups on the left, secondary/system actors on the right; association lines; `«include»`/`«extend»` dashed arrows with labels.
+- **Sequence layout**: participants evenly spaced along the top (actor glyph or box); dashed lifelines; messages stacked vertically (solid = call, dashed = reply); `alt`/`opt`/`loop` frames as labelled rectangles with separators; self-messages as loops.
+- **Stable element IDs** (AC-ANL-5): `uc:UC-001`, `actor:A-customer`, `edge:A-customer>UC-001`, `seq:UC-001:p:api`, `seq:UC-001:m:3`, ….
+- **Merge with existing file**: for each element ID that already exists, keep the user's `x, y, width, height, angle, strokeColor, backgroundColor, fillStyle, fontSize`; regenerate text and bindings; auto-place only new IDs (next free slot); drop removed IDs; style retired use cases grey/dashed. Message order changes in a sequence re-flow vertical positions, but keep horizontal participant positions the user set.
+
+### 10.3 Analyst stage contract
+Inputs: the current YAML (from the task branch), the task text, triage output, repo memory, and a code map. Output: the updated YAML (written in the workspace) + `AnalystReport`. The engine then runs §10.2, validates, and commits `docs/requirements/**`. Any YAML that fails validation triggers the corrective retry.
+
+`factory analyze <project>` = a dedicated task of size `analysis`: `[analyst(mode=reverse), gate:approval, deliver]`, which produces a PR adding `docs/requirements/`.
+
+### 10.4 Diff & approval
+`diff.py` compares two revisions of `use-cases.yaml` **by ID** (added / changed fields / retired). The dashboard overlays colours on the canvas (green/amber/grey); nothing is written to the file. The version picker uses `git log -- docs/requirements/use-cases.yaml`.
+
+### 10.5 Where edits are saved
+- During a task (the approval view): dashboard saves commit to the **task branch** in the workspace.
+- Outside a task (browsing the default branch): saves create/append a `factory/req-layout-<project>` branch with a draft PR. The user's checkout is never written.
+
+---
+
+## 11. Server API & dashboard
+
+### 11.1 REST (prefix `/api`)
+```
+GET  /projects                         POST /projects {path}          DELETE /projects/{id}
+GET  /projects/{id}                    POST /projects/{id}/analyze    POST /projects/{id}/image/build
+GET  /tasks?project=&status=           POST /tasks {project_id|path, text, size?, follow?}
+GET  /tasks/{id}                       POST /tasks/{id}/answer {question_id, text}
+POST /tasks/{id}/approve {comment?}    POST /tasks/{id}/request-changes {comment}
+POST /tasks/{id}/retry {from_stage?}   POST /tasks/{id}/cancel
+GET  /tasks/{id}/stages/{stage}/artifact      GET /tasks/{id}/diff      GET /tasks/{id}/logs?stage=
+GET  /projects/{id}/requirements?ref=         GET /projects/{id}/requirements/diff?from=&to=
+GET|PUT /projects/{id}/requirements/diagrams/{name}?task=
+GET  /stats                            GET /health        GET /events (SSE: task.*, stage.*, log.*, image.*, meter.*)
+```
+Bound to `127.0.0.1` only. A random API token in `~/.factory/server.token` is required by the CLI/UI, which guards against other local web pages calling the API (CSRF).
+
+### 11.2 Dashboard pages
+1. **Overview**: active tasks by stage (columns), backend usage meters, alerts (Docker down, cap warnings, auth expired).
+2. **Projects**: list → project detail (image status/build log, settings, tasks, requirements link).
+3. **Task**: header (status, branch, PR), stage timeline (backend/model/duration per stage), tabs: *Artifacts* · *Diff* · *Review* · *Verify* · *Logs (live)* · *Questions*. Action bar: Answer / Approve / Request changes / Retry from… / Cancel.
+4. **Requirements**: left = use-case list (search, status filter); centre = Excalidraw canvas (use-case diagram or the selected UC's sequence); right = the UC's detail text; top = version picker + diff toggle; approval bar when opened from a gated task.
+
+The visual design is original: a dense, calm, "control room" layout. It will be detailed with the frontend-design skill in M4.
+
+---
+
+## 12. GitHub watcher
+
+- Every `poll_seconds`, for each watched project: `gh api repos/{o}/{r}/issues?labels=factory&state=open&since=…`.
+- **New issue** → task (`source=github`) + comment `🏭 Picked up as t-… <dashboard link>` with a hidden marker `<!-- factory:t-… -->`.
+- **Questions** → a comment listing them, with the marker. **Answers** = any later comment *without* the marker while the task is `needs_input` (the factory posts as the user, so the marker is how its own comments are told apart). `/approve` and `/changes <text>` comments act on the approval gate.
+- **Attachments**: image URLs in the issue body/comments are downloaded with `gh api` auth into `tasks/<id>/in/attachments/`, then passed to `codex -i`, or referenced by path for claude/gemini.
+- **Label removed** before the task starts → cancel (AC-3.6).
+- **PR merged/closed** → cleanup + final comment.
+- Backoff on GitHub rate limits; `last_comment_id` per link keeps it incremental.
+
+---
+
+## 13. Learning, memory, metering
+
+- **Feedback extraction** at task end: (review finding → later fix commit touching the same file/line), (verify FAIL → PASS after a fix), (CLI tool error → recovery) → `feedback.jsonl` records `{project, stack, stage, backend, mistake, correction, files}`. Retrieval: filter by stack and stage, rank by project match + keyword overlap, top 5, injected as "Common mistakes to avoid" (ported from code-assistant's `feedback/`).
+- **Project memory** `~/.factory/memory/<project>.md`: the Foreman updates it at delivery (architecture notes, conventions, pitfalls, recent changes), capped in size and summarised when it grows too large.
+- **Stats**: aggregated from `INVOCATION`/`STAGE_RUN`.
+
+---
+
+## 14. Security summary
+
+| Threat | Control |
+|---|---|
+| Agent damages the host | Container: non-root, `cap_drop=ALL`, no-new-privileges, no Docker socket, only `/workspace` + `/factory` + cred volumes mounted |
+| Agent pushes or merges code | No GitHub token in containers; push/PR only from host code paths; no force-push; never the default branch |
+| Credential leakage in logs | Redaction filter (token patterns, known secret values) on all captured output; logs are chmod 600 |
+| Prompt injection via issues/repo content | Agents can't reach GitHub; delivery is fixed code; draft PRs always need human review; optional egress allow-list |
+| Local web pages attacking the API | Bound to localhost + bearer token + strict CORS |
+| Runaway cost | Daily caps, fallbacks, per-stage timeouts, max fix rounds |
+
+---
+
+## 15. Testing strategy
+
+| Level | What | How |
+|---|---|---|
+| Unit | config merge, state machines, routes, artifact validation, metering, feedback ranking, YAML→MD/Mermaid, layout engines (golden files), excalidraw merge (manual edits preserved), semantic diff | pytest, ≥ 90% on `core/ pipeline/ requirements/` |
+| Integration | engine with the **fake backend** in real containers on `tests/fixtures/sample-repo`; resume after a simulated crash; question/answer; approval gate; read-only stage violation | pytest + Docker (marked `docker`) |
+| Contract | each real backend's flags/output parsing against recorded outputs; `factory doctor --deep` live | pytest (recorded) + manual |
+| API | FastAPI routes, SSE events, auth token | httpx TestClient |
+| UI | component tests; E2E: submit task → watch stages → approve requirements → see PR link (fake backend) | Vitest, Playwright |
+| GitHub | watcher against a `gh` stub; one manual run on a throwaway repo | pytest |
+
+---
+
+## 16. Implementation plan (milestones)
+
+| M | Scope | Exit criteria |
+|---|---|---|
+| **M0** | Scaffold: poetry project, `git init`, start.sh, README, CI-able test setup, config + DB + Alembic | `factory --help`; tests green |
+| **M1** | Core pipeline **on the host without containers**: project registry, task store, isolated clone, engine, routes, artifacts, fake + claude/codex/gemini adapters, CLI `run/list/status/answer/retry/cancel/logs`, host-side delivery | A bug task on the sample repo with real backends ends in a draft PR |
+| **M2** | Containers: images (auto + Dockerfile), toolchain layer, task containers, credential volumes, `factory login`, `factory doctor`, Docker checks, limits | The same M1 task runs fully inside a container; host untouched |
+| **M3** | Living requirements: schema, MD/Mermaid render, both layout engines, excalidraw merge, Analyst stage, approval gate (CLI), `factory analyze` | A medium task produces/updates diagrams; manual layout edits survive regeneration |
+| **M4** | Server + dashboard: FastAPI, SSE, overview/projects/task pages, requirements page with Excalidraw editor + diff + approve | The full flow can be driven from the UI |
+| **M5** | GitHub watcher, comments, answers, attachments, cleanup; `/factory` Claude Code skill; restricted network mode | A labelled issue → draft PR, with Q&A via comments |
+| **M6** | Learning (feedback, memory), metering caps/fallbacks/stats, `local` backend (+ code-assistant `--non-interactive` patch), launchd agent | Stats page; fallback on cap verified; local backend runs a triage |
+
+Each milestone goes Developer → QA, with its own commits on a feature branch.
+
+---
+
+## 17. ADRs (decisions that refine the requirements; approval requested)
+
+| ADR | Decision | Reason | Requirement affected |
+|---|---|---|---|
+| **ADR-1** | **Isolated local clone** (`git clone --local`) per task instead of `git worktree` | A worktree's `.git` points to the host path, which breaks git inside containers; a clone is self-contained, hard-linked and cheap, and the user's repo is fully untouched | AC-11.1 wording ("worktree" → "isolated clone"); the intent is unchanged |
+| **ADR-2** | **Own Python layout engine** for sequence diagrams too, instead of `@excalidraw/mermaid-to-excalidraw` | That library needs a browser DOM and produces random element IDs, which breaks stable IDs/manual-edit preservation; own layout = deterministic, testable, no Node in the pipeline. Mermaid is still exported for GitHub previews | AC-ANL-4 |
+| **ADR-3** | **Credential volumes + one-time `factory login <backend>`** instead of mounting host credential files | Proven by spike: host Gemini creds fail in the container; the Claude Keychain is unreadable; tokens are rewritten on refresh | AC-10.6 |
+| **ADR-4** | **Deterministic Foreman** (engine code); Foreman LLM only for failure decisions + PR summary | Cheaper, faster, predictable, testable | AC-7.1 / Foreman role |
+| **ADR-5** | **Detailed use cases authored as YAML**, Markdown rendered from a template | Guarantees the Cockburn template and enables semantic diffs and stable IDs | AC-ANL-1/3 (files still produced) |
+| **ADR-6** | Task containers are **stopped** while waiting for input/approval | Frees concurrency slots without losing installed state | AC-10.3 |
+
+## 18. Remaining risks
+
+| Risk | Plan |
+|---|---|
+| CLI flag drift (fast-moving CLIs) | Pin versions in the toolchain layer; contract tests; `doctor --deep` |
+| Credential refresh race on shared volumes | flock per backend; low concurrency; re-login path in `doctor` |
+| Proxy support per CLI in restricted mode | M5 spike; fall back to `open` mode with a warning |
+| Layout quality on large use-case sets | Clustering heuristic + manual edits preserved; split diagrams per actor if > 25 UCs |
+| Gemini/Claude subscription limits in headless use | Caps + fallback; surface `RATE_LIMIT` clearly |
+| code-assistant headless patch | Small, isolated change in that repo (M6), behind a flag |

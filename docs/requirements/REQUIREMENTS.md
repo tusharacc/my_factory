@@ -1,0 +1,271 @@
+# My Factory — Requirements
+
+| | |
+|---|---|
+| **Status** | Draft v1 — Phase 1 (Story Author) for review |
+| **Date** | 2026-12-12 |
+| **Task class** | Large feature / new system (Story Author → Architect → Developer → QA + review gates) |
+| **Owner** | Tushar Saurabh |
+
+---
+
+## 1. Epic
+
+**A local, multi-LLM software factory.** The user hands a coding task for any project on their Mac to the factory. A pipeline of role-based AI agents (Foreman, Triage, Analyst, Spec, Implement, Review, Verify) runs it in an isolated Docker container per task, using the best-suited LLM for each role (Claude, Codex, Gemini, or the local code-assistant/Ollama). The output is a reviewed, tested branch and a draft pull request, plus living requirements docs (use cases, use-case diagram and sequence diagrams in Excalidraw) that are kept up to date on every iteration. Everything is visible and controllable from a local dashboard.
+
+### Business value
+- Replaces Warp Factory with no new subscription: it runs on LLM access the user already has (Claude Code, Codex CLI, Gemini CLI, local Ollama).
+- Cross-model review: the code is reviewed by a different model from the one that wrote it, which raises quality.
+- Requirements stay visual and traceable across iterations, for every project.
+- Containers make it safe to let agents run commands unattended.
+
+### Relationship to code-assistant
+`~/Documents/Projects/AI/code-assistant` is a coding *agent* (its own LLM tool loop on Ollama). My Factory is an *orchestrator* one layer above it. code-assistant is plugged in as a backend (`llm: local`), and its ideas carry over: the persona pipeline, mistake→correction feedback learning, per-project memory, and the benchmark harness.
+
+---
+
+## 2. Actors
+
+| Actor | Description |
+|---|---|
+| **Developer** (primary) | The user. Submits tasks, answers questions, approves requirements, reviews and merges PRs. |
+| **GitHub** | A source of tasks (labelled issues) and the destination for branches, PRs and comments. |
+| **LLM backends** | Claude Code CLI, Codex CLI, Gemini CLI, code-assistant (Ollama). They do the agent work. |
+| **Docker** | Runs the per-project images and the per-task containers. |
+| **Scheduler/Watcher** | A background process that polls GitHub and resumes interrupted runs. |
+
+---
+
+## 3. Decisions (defaults accepted 2026-12-12)
+
+| # | Topic | Decision |
+|---|---|---|
+| D1 | Tech stack | **Python 3.12 + FastAPI** for the orchestrator/API, **SQLite** for state, **React + Vite** for the dashboard, and a **Node** helper for Mermaid→Excalidraw conversion |
+| D2 | PR creation | **Draft PR opened automatically** at the end of a successful run. The user always merges; there is no auto-merge. |
+| D3 | GitHub scope | Only repos **explicitly registered** with the factory are watched |
+| D4 | Answering agent questions | **All three**: CLI, dashboard, and GitHub issue comments |
+| D5 | Cost control | **Daily invocation cap per backend**, configurable (default 50/backend/day), with a warning at 80% |
+| D6 | Container lifecycle | **Fresh container per task** from a per-project image. Dependency caches persist in named volumes. |
+| D7 | Network policy | **Open by default**, restrictable per project (allow-list) |
+| D8 | Use-case template | Standard **Cockburn-style** fully dressed use case (see FR-ANL-3) |
+| D9 | Requirements approval gate | **Medium and large** tasks pause for approval. Small and bug tasks don't. |
+| D10 | Requirements storage | **Inside each project repo** at `docs/requirements/`, versioned with the code |
+| D11 | Install model | **One global install** (code in `my_factory`, `factory` command on the PATH, state in `~/.factory/`). It works on any project folder; nothing is copied into each project except an optional `.factory.yaml` and the generated `docs/requirements/`. |
+| D12 | Warp | Warp Factory MCP removed; not used |
+
+---
+
+## 4. User stories & acceptance criteria
+
+Each requirement has an ID for traceability. **AC** = acceptance criterion (testable).
+
+### 4.1 Task intake
+
+**US-1 — Manual task from the terminal**
+As a developer, I want to run `factory run "<task>"` in any project folder, so that I can delegate work without leaving my terminal.
+- AC-1.1 `factory run "<text>"` in a git repo creates a task for that repo and prints its task ID and dashboard URL.
+- AC-1.2 `factory run --project <path> "<text>"` targets another repo.
+- AC-1.3 `--file <req.md>` reads the task description from a file.
+- AC-1.4 Running outside a git repo without `--project` fails with a clear message.
+- AC-1.5 `--size small|medium|large|bug` overrides triage's classification.
+- AC-1.6 `--follow` streams stage progress to the terminal until the task finishes or needs input.
+
+**US-2 — Task from Claude Code**
+As a developer, I want to say "factory: <task>" inside a Claude Code session, so that I can hand work off mid-conversation.
+- AC-2.1 A Claude Code skill/slash command (`/factory`) submits the task for the current project and returns the task ID and URL.
+- AC-2.2 The same skill can report status (`/factory status`) and relay answers.
+
+**US-3 — Task from a GitHub issue**
+As a developer, I want issues labelled `factory` in registered repos to become tasks automatically, so that I can queue work from GitHub.
+- AC-3.1 The watcher polls registered repos (default every 3 min) for open issues with the `factory` label.
+- AC-3.2 Each issue becomes at most one task (idempotent across restarts).
+- AC-3.3 The factory comments on the issue when the task is picked up, when it needs input, and when it finishes (with the PR link or the failure reason).
+- AC-3.4 A reply on the issue that answers a pending question resumes the task.
+- AC-3.5 Images attached to the issue are downloaded and passed to the vision-capable backends (Claude/Gemini).
+- AC-3.6 Removing the label from an issue whose task hasn't started cancels the task.
+
+**US-4 — Task management**
+As a developer, I want to list, inspect, answer, retry and cancel tasks.
+- AC-4.1 `factory list [--project] [--status]`, `factory status <id>`, `factory answer <id> "<text>"`, `factory retry <id> [--from <stage>]`, `factory cancel <id>`, `factory logs <id> [--stage]`.
+- AC-4.2 The same actions are available in the dashboard.
+
+### 4.2 Projects
+
+**US-5 — Register and configure projects**
+As a developer, I want to register projects once and optionally tune them, so that the factory works anywhere with sensible defaults.
+- AC-5.1 `factory add <path>` registers a repo (it detects the GitHub remote and stack). `factory remove`, `factory projects` list and manage them.
+- AC-5.2 Unregistered repos still work for manual runs (registered implicitly, not watched).
+- AC-5.3 An optional `<repo>/.factory.yaml` overrides the global config: agent→LLM mapping, enabled stages, test/lint commands, base image, resource limits, network allow-list, branch prefix, and approval gate.
+- AC-5.4 An invalid `.factory.yaml` fails fast with the field-level error.
+
+**US-6 — Per-project memory**
+As a developer, I want the factory to remember project context across runs.
+- AC-6.1 After each run, a per-project memory file (architecture summary, conventions, known pitfalls, recent changes) is updated and fed to agents on the next run.
+
+### 4.3 Agent pipeline
+
+**US-7 — Role-based pipeline**
+As a developer, I want each task to flow through specialized agents, so that the work is planned, built, reviewed and verified.
+
+| Stage | Responsibility | Default LLM | Output artifact |
+|---|---|---|---|
+| Foreman | Route (pick stages by size), retry/escalate, summarise | claude | `route.json`, `summary.md` |
+| Triage | Clarity check, sizing, questions | gemini | `triage.json` |
+| Analyst | Create/update living requirements (§4.4) | claude | `docs/requirements/**` |
+| Spec | Technical plan, files to touch, test plan | claude | `spec.md` |
+| Implement | Code + tests in the task worktree | codex | commits on the task branch |
+| Review | HIGH/MEDIUM/LOW findings against spec and use cases | gemini (+ claude second opinion) | `review.json` |
+| Fix loop | Fix HIGH+MEDIUM; re-review (max 3 rounds) | codex | commits |
+| Verify | Run tests and acceptance criteria → PASS/FAIL table | claude | `verify.json` |
+| Deliver | Push, draft PR, issue comment (host-side, no LLM) | — | PR URL |
+
+- AC-7.1 Routes by size: **bug** = Triage→Implement→Review→Verify; **small** = Triage→Analyst(update-only if behaviour changes)→Implement→Review→Verify; **medium/large** = all stages, with the approval gate after Analyst.
+- AC-7.2 Each agent is defined by an editable file (`agents/<name>.md`: frontmatter for LLM, tools, timeouts, output schema; body for the prompt). Project-level overrides are allowed.
+- AC-7.3 Each stage writes a structured artifact validated against a JSON schema. An invalid artifact triggers one corrective retry, then the stage fails.
+- AC-7.4 Review must use a **different backend** from Implement unless explicitly overridden.
+- AC-7.5 The fix loop stops when there are no HIGH/MEDIUM findings or after 3 rounds; leftover findings are listed in the PR body.
+- AC-7.6 Verify produces a per-acceptance-criterion PASS/FAIL/MANUAL table; MANUAL does not count as FAIL.
+- AC-7.7 Any agent can raise a **question**. The task goes to `needs_input`, the user is notified (CLI/dashboard/GitHub), and the task resumes at the same stage with the answer.
+- AC-7.8 Every stage records the backend, model, start and end time, duration, exit status and log path.
+
+**US-8 — Multi-LLM backends**
+As a developer, I want to mix Claude, Codex, Gemini and my local model per role.
+- AC-8.1 Backend adapters exist for `claude` (`claude -p`), `codex` (`codex exec`), `gemini` (`gemini -p`) and `local` (code-assistant CLI on Ollama).
+- AC-8.2 Each adapter runs non-interactively inside the task container with the worktree as cwd, captures output, and enforces a timeout.
+- AC-8.3 Each role can have a **fallback** backend, used when the primary is unavailable, rate-limited or over its daily cap; the fallback is logged.
+- AC-8.4 `factory doctor` verifies each backend (installed, authenticated, reachable from a container) and reports fixes.
+
+### 4.4 Living requirements (Analyst)
+
+**US-9 — Visual, maintained requirements for every project**
+As a developer, I want a use-case diagram, sequence diagrams and detailed use cases generated and kept current, so that I can see and validate requirements visually.
+- AC-ANL-1 Output lives in the project repo:
+  ```
+  docs/requirements/
+    use-cases.yaml                 # source of truth: actors, use cases, relations
+    use-cases/UC-###.md            # detailed use cases
+    diagrams/sequences/UC-###.mmd  # Mermaid sequence source
+    diagrams/use-case.excalidraw
+    diagrams/seq-UC-###.excalidraw
+    CHANGELOG.md                   # per-iteration change summary
+  ```
+- AC-ANL-2 The Analyst **reads the existing requirements first and updates them incrementally**. Use-case IDs are stable and never reused; retired use cases are marked `status: retired`, not deleted.
+- AC-ANL-3 Each detailed use case follows the Cockburn template: ID, title, primary/secondary actors, stakeholders & interests, preconditions, trigger, main success scenario (numbered), extensions/alternate flows, error flows, postconditions (success/failure), acceptance criteria, NFRs, related use cases, and change history.
+- AC-ANL-4 The LLM never writes Excalidraw coordinates. It writes YAML (use cases) and Mermaid (sequences); a **deterministic converter** produces the `.excalidraw` files:
+  - sequence diagrams via `@excalidraw/mermaid-to-excalidraw`;
+  - the use-case diagram via a built-in layout engine (actors outside, use cases inside the system boundary, include/extend/association edges).
+- AC-ANL-5 **Stable element IDs** (derived from the use-case/actor IDs) keep manual layout and styling edits made in the editor across regenerations; only new elements are auto-placed.
+- AC-ANL-6 Each iteration appends a CHANGELOG entry (task ID, added/changed/retired use cases, rationale).
+- AC-ANL-7 `factory analyze <project>` reverse-engineers the initial requirements from an existing codebase.
+- AC-ANL-8 Traceability: use case → acceptance criteria → task → tests → PR. The PR body lists the affected UC IDs; Review and Verify check against them.
+- AC-ANL-9 For medium/large tasks, the task pauses in `awaiting_approval` until the user approves or requests changes (with comments that are fed back to the Analyst).
+
+### 4.5 Containers
+
+**US-10 — Isolated execution per project and task**
+As a developer, I want every task to run in its own container built for its project, so that agents can't harm my machine or each other.
+- AC-10.1 **Per-project image**, resolved in order: the project's `Dockerfile` / `.devcontainer` → the image named in `.factory.yaml` → an auto-generated image from the detected stack. Every image includes `git` and the claude/codex/gemini CLIs (layered on top if needed).
+- AC-10.2 The image is rebuilt automatically when its inputs change (Dockerfile, lockfiles, `.factory.yaml` image settings).
+- AC-10.3 **Per-task container**: fresh from the project image, with the task's git worktree mounted at `/workspace`, a non-root user, and no Docker socket. It is removed at the end of the task (kept on failure for debugging until `factory cleanup`).
+- AC-10.4 Dependency caches (npm, pip, go, cargo) persist in per-project named volumes.
+- AC-10.5 CPU/memory limits per container (configurable; defaults 2 CPU / 4 GB) and a global maximum of concurrent task containers (default 2), with at most 1 running task per project.
+- AC-10.6 Credentials mounted read-only: `~/.codex/auth.json`, `~/.gemini/oauth_creds.json`; Claude through a long-lived token (`claude setup-token`) stored in the factory secret store and injected as an env var. **The GitHub token is never passed to containers.**
+- AC-10.7 Containers reach local Ollama at `host.docker.internal:11434`.
+- AC-10.8 Network is open by default; a per-project allow-list restricts egress (LLM APIs, package registries, and the user's own additions).
+- AC-10.9 The factory checks that Docker is running at startup and before each task; if not, it fails with an actionable message (optionally runs `open -a Docker` and waits).
+
+### 4.6 Git & delivery
+
+**US-11 — Safe git workflow**
+- AC-11.1 Each task works on a dedicated worktree and branch `factory/<task-id>-<slug>`. The user's checkout is never modified.
+- AC-11.2 Push, draft PR creation and issue comments are performed **on the host** with `gh`.
+- AC-11.3 No force-push, no pushes to the default branch, no merges.
+- AC-11.4 The PR body includes: summary, affected use cases, spec link, review findings left over, PASS/FAIL table, backends used, and the factory task link.
+- AC-11.5 Worktrees are cleaned up after the PR is merged or closed, or by `factory cleanup`.
+
+### 4.7 Dashboard
+
+**US-12 — Local dashboard**
+As a developer, I want a local web UI to see and steer all factory work.
+- AC-12.1 Served at `http://localhost:<port>` (default 4600) by the factory server.
+- AC-12.2 **Projects view**: registered projects, image status, active/recent tasks.
+- AC-12.3 **Task view**: stage timeline with live status, per-stage artifacts, backend/model/duration, live container logs, diff, review findings, PASS/FAIL table, PR link.
+- AC-12.4 **Requirements view**: an embedded Excalidraw editor (`@excalidraw/excalidraw`) to view and edit diagrams; save writes back to the repo; side-by-side use-case text; iteration diff highlighting (added = green, changed = amber, retired = grey) and a version picker; Approve / Request changes for the approval gate.
+- AC-12.5 Actions: answer questions, approve, retry (from a stage), cancel.
+- AC-12.6 Live updates through SSE/WebSocket without a page reload.
+- AC-12.7 An original design (not a copy of Warp or any other product); bound to localhost only.
+
+### 4.8 Learning & observability
+
+**US-13 — Learn from mistakes**
+- AC-13.1 After each run, mistake→correction pairs (review findings fixed, test failures fixed, tool errors recovered) are saved to `~/.factory/feedback/feedback.jsonl`, tagged with project, stage and backend.
+- AC-13.2 The most relevant pairs (by project, stack and stage) are injected into the matching agents' prompts on later runs (capped, e.g. top 5).
+
+**US-14 — Observability and cost**
+- AC-14.1 Every LLM invocation is logged (backend, model, stage, duration, exit status), but prompts are logged with secrets redacted.
+- AC-14.2 Daily invocation counts per backend are tracked against caps (D5); a backend over its cap triggers its fallback or a pause.
+- AC-14.3 `factory stats` and the dashboard show per-backend usage, success rate and average stage duration.
+
+### 4.9 Service operation
+
+**US-15 — Run in the background**
+- AC-15.1 `factory server start|stop|status` runs the API, dashboard, task runner and GitHub watcher as one background service (optional macOS launchd agent for start at login).
+- AC-15.2 CLI commands talk to the server; if it isn't running, `factory run` starts it.
+- AC-15.3 On restart, interrupted tasks resume from their last completed stage.
+
+---
+
+## 5. Non-functional requirements
+
+| Area | Requirement |
+|---|---|
+| **Security** | Agents act only inside the task container/worktree. The GitHub token stays on the host. Credentials are mounted read-only and redacted from logs. The dashboard is bound to localhost. No secrets are written into project repos or prompts. |
+| **Reliability** | Resumable from the last completed stage. Every external call has a timeout. Retries use backoff. Idempotent GitHub intake. |
+| **Isolation** | One container per task, non-root, resource-limited, no Docker socket. |
+| **Performance** | Task start (container up, image cached) < 15 s. Dashboard pages < 1 s locally. Watcher poll cost is negligible. |
+| **Portability** | macOS (primary, Apple Silicon), Docker Desktop. Linux compatible where possible. |
+| **Maintainability** | Agents, prompts, schemas and routes are data files, not code. Backends are plugins behind one adapter interface. |
+| **Testability** | ≥ 80% coverage overall, ≥ 90% for new orchestration code. A fake LLM backend for deterministic pipeline tests. E2E test on a sample repo. |
+| **Privacy** | All state is local (`~/.factory/`). Nothing is sent anywhere except to the chosen LLM providers and GitHub. |
+| **Usability** | Clear, actionable errors. `factory doctor` for setup diagnostics. |
+
+---
+
+## 6. Dependencies & prerequisites
+
+- Docker Desktop **running** (installed; it was not running on 2026-12-12).
+- `claude` 2.1.x, `codex` 0.147, `gemini` 0.3.3 — installed. Container auth must be validated (Claude needs `claude setup-token`).
+- `gh` authenticated (✓ as of 2026-12-12), `git` 2.50, Node 20, Python 3.12 — installed.
+- Ollama + code-assistant for the `local` backend (optional).
+- `@excalidraw/excalidraw`, `@excalidraw/mermaid-to-excalidraw` (npm).
+
+## 7. Risks & open technical questions (for the Architect phase)
+
+| Risk | Mitigation to evaluate |
+|---|---|
+| The Claude Code login is in the macOS Keychain, so it isn't usable in Linux containers | `claude setup-token` long-lived token; spike first |
+| CLI OAuth token refresh writes back to the auth files (read-only mount may break refresh) | Copy the creds into the container per task and sync refreshed tokens back on the host; spike |
+| CLI flags and non-interactive behaviour change across versions | Pin versions in the image; adapter contract tests; `factory doctor` |
+| Subscription rate limits/quotas | Daily caps, fallbacks, backoff |
+| LLM output not matching schemas | JSON-schema validation + one corrective retry |
+| Use-case diagram layout quality | Deterministic layout engine + preservation of manual edits |
+| code-assistant's CLI may not expose a clean non-interactive mode | Verify its `--req-file`/`--pipeline` flags; add a thin wrapper if needed |
+| Apple Silicon image compatibility (arm64) | Multi-arch base images |
+
+## 8. Out of scope (v1)
+
+- Cloud execution / running while the Mac is off.
+- Slack, Linear, Jira integrations.
+- Auto-merge of PRs.
+- Multi-user, auth, remote dashboard access.
+- Recreating Warp Factory's (or any product's) UI.
+- GitLab / Azure DevOps (GitHub only).
+
+## 9. Suggested delivery phases (input to the Architect)
+
+1. **Core**: config, project registry, task store, CLI, fake + claude/codex/gemini adapters, worktrees, pipeline with schemas, host-side delivery.
+2. **Containers**: per-project images, per-task containers, credential injection, `factory doctor`.
+3. **Living requirements**: Analyst stage, YAML/Mermaid → Excalidraw converter, `factory analyze`.
+4. **Dashboard**: projects/tasks/logs, then requirements view with the Excalidraw editor and the approval gate.
+5. **GitHub intake**: watcher, comments, answers via comments.
+6. **Learning & stats**: feedback loop, caps, stats; `local` backend via code-assistant.
