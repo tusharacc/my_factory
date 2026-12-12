@@ -103,11 +103,12 @@ class FakeBackend(Backend):
                 timed_out=step.error is ErrorKind.TIMEOUT,
             )
             return AgentResponse("", step.error, raw)
+        root = req.host_workspace or req.workspace
         for rel, content in step.files.items():
-            target = req.workspace / rel
+            target = root / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
         for rel in step.delete:
-            (req.workspace / rel).unlink(missing_ok=True)
+            (root / rel).unlink(missing_ok=True)
         message = step.message if step.message is not None else json.dumps(step.artifact or {})
         return AgentResponse(message, ErrorKind.NONE, ExecResult(0, message, "", 0.0))

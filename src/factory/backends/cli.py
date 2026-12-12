@@ -29,20 +29,16 @@ class ClaudeBackend(Backend):
     name = "claude"
 
     def command(self, req: AgentRequest) -> list[str]:
-        tools = list(_READ_TOOLS)
-        if req.writes_code:
-            tools += _WRITE_TOOLS + [f"Bash({c}:*)" for c in req.allowed_commands]
-        argv = [
-            "claude",
-            "-p",
-            "--output-format",
-            "json",
-            "--permission-mode",
-            "acceptEdits",
-            "--add-dir",
-            str(req.out_dir),
-            "--allowedTools",
-            ",".join(tools),
+        argv = ["claude", "-p", "--output-format", "json", "--add-dir", str(req.out_dir)]
+        if req.sandboxed and req.writes_code:
+            # Inside a task container (non-root, no docker socket, limits): full autonomy.
+            argv += ["--dangerously-skip-permissions"]
+        else:
+            tools = list(_READ_TOOLS)
+            if req.writes_code:
+                tools += _WRITE_TOOLS + [f"Bash({c}:*)" for c in req.allowed_commands]
+            argv += ["--permission-mode", "acceptEdits", "--allowedTools", ",".join(tools)]
+        argv += [
             # Isolation: no user-level settings (hooks, plugins) and no personal MCP servers.
             "--setting-sources",
             "project,local",
@@ -87,11 +83,15 @@ class CodexBackend(Backend):
             "never",
             "-C",
             str(req.workspace),
-            "-s",
-            "workspace-write" if req.writes_code else "read-only",
             "-o",
             self._last_message_file(req),
         ]
+        if req.sandboxed:
+            # codex's own Linux sandbox can't nest inside an unprivileged container; the
+            # container is the sandbox, and the engine reverts writes from read-only stages.
+            argv.append("--dangerously-bypass-approvals-and-sandbox")
+        else:
+            argv += ["-s", "workspace-write" if req.writes_code else "read-only"]
         if req.model:
             argv += ["-m", req.model]
         for img in req.images:
@@ -100,7 +100,8 @@ class CodexBackend(Backend):
         return argv
 
     def final_message(self, result: ExecResult, req: AgentRequest) -> str:
-        path = req.out_dir / "codex-last-message.txt"
+        assert req.host_out_dir is not None
+        path = req.host_out_dir / "codex-last-message.txt"
         return path.read_text(encoding="utf-8") if path.exists() else result.stdout
 
 
@@ -120,7 +121,7 @@ class GeminiBackend(Backend):
             "--output-format",
             "json",
             "--approval-mode",
-            "auto_edit" if req.writes_code else "default",
+            ("yolo" if req.sandboxed else "auto_edit") if req.writes_code else "default",
             "-p",
             "Follow the instructions given on standard input.",
         ]

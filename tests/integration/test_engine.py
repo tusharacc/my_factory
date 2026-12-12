@@ -11,6 +11,8 @@ from sqlalchemy import select
 from factory.backends.base import ErrorKind
 from factory.backends.fake import FakeBackend, FakeStep
 from factory.backends.registry import BackendRegistry
+from factory.containers.docker import DockerError
+from factory.containers.runtime import HostRuntime, TaskEnv
 from factory.core.config import TaskSize
 from factory.core.db import Database
 from factory.core.models import Event, Invocation, StageStatus, Task, TaskStatus
@@ -92,7 +94,7 @@ def new_task(
 
 
 def engine(db: Database, home: FactoryPaths, fakes: Fakes, gh: FakeGitHub) -> Engine:
-    return Engine(db=db, paths=home, backends=fakes.registry(), github=gh)
+    return Engine(db=db, paths=home, backends=fakes.registry(), github=gh, runtime=HostRuntime())
 
 
 def stages(db: Database, task_id: str) -> list[tuple[str, str, str]]:
@@ -600,3 +602,124 @@ def test_non_queued_task_is_left_alone(
     eng = engine(db, home, Fakes().happy(), fake_github)
     eng.run(tid)
     assert eng.run(tid) == TaskStatus.DONE  # second call is a no-op
+
+
+# --------------------------------------------------------------- runtimes (M2)
+
+
+class MappedExecutor:
+    """Host executor that pretends the workspace/task dir are mounted elsewhere."""
+
+    sandboxed = True
+
+    def __init__(self, env: TaskEnv) -> None:
+        self.mounts = {env.workspace: Path("/workspace"), env.task_dir: Path("/factory")}
+
+    def agent_path(self, host_path: Path) -> Path:
+        for host, inside in self.mounts.items():
+            if host_path.is_relative_to(host):
+                return inside / host_path.relative_to(host)
+        raise AssertionError(f"unmapped {host_path}")
+
+    def run(self, argv: list[str], *, stdin: str | None, cwd: Path, timeout_s: int) -> Any:
+        raise AssertionError("fake backends never execute")
+
+
+class RecordingRuntime:
+    def __init__(self, fail_prepare: Exception | None = None) -> None:
+        self.calls: list[tuple[str, ...]] = []
+        self.env: TaskEnv | None = None
+        self.fail_prepare = fail_prepare
+
+    def prepare(self, env: TaskEnv) -> MappedExecutor:
+        self.calls.append(("prepare", env.task_id))
+        self.env = env
+        if self.fail_prepare:
+            raise self.fail_prepare
+        return MappedExecutor(env)
+
+    def pause(self, task_id: str) -> None:
+        self.calls.append(("pause", task_id))
+
+    def release(self, task_id: str, *, keep: bool) -> None:
+        self.calls.append(("release", task_id, "keep" if keep else "remove"))
+
+
+def rt_engine(
+    db: Database, home: FactoryPaths, fakes: Fakes, gh: FakeGitHub, rt: RecordingRuntime
+) -> Engine:
+    return Engine(db=db, paths=home, backends=fakes.registry(), github=gh, runtime=rt)
+
+
+def test_agents_see_container_paths_and_run_sandboxed(
+    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+) -> None:
+    fakes = Fakes().happy()
+    rt = RecordingRuntime()
+    tid = new_task(db, gh_repo)
+    assert rt_engine(db, home, fakes, fake_github, rt).run(tid) == TaskStatus.DONE
+
+    req = fakes.codex.calls[0]
+    assert req.workspace == Path("/workspace") and req.sandboxed
+    assert req.out_dir == Path("/factory/out/implement")
+    assert req.host_workspace == home.workspaces / tid
+    assert "/factory/out/implement" in req.prompt and str(home.home) not in req.prompt
+    # the fix was written through the host path and committed on the task branch
+    ws = Workspace(home.workspaces / tid)
+    assert "a + b" in sh("git", "show", "HEAD:app.py", cwd=ws.path)
+    assert rt.calls == [("prepare", tid), ("release", tid, "remove")]
+    assert rt.env is not None and rt.env.workspace == ws.path
+    assert rt.env.task_dir == home.tasks / tid
+
+
+def test_container_paused_while_waiting_and_resumed(
+    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+) -> None:
+    fakes = Fakes().happy()
+    fakes.gemini.script["triage"] = [
+        step(artifact={**TRIAGE_BUG, "questions": ["Which function?"]}),
+        step(artifact=TRIAGE_BUG),
+    ]
+    rt = RecordingRuntime()
+    tid = new_task(db, gh_repo)
+    eng = rt_engine(db, home, fakes, fake_github, rt)
+    assert eng.run(tid) == TaskStatus.NEEDS_INPUT
+    assert rt.calls == [("prepare", tid), ("pause", tid)]
+    with db.session() as s:
+        answer(s, get_task(s, tid), "add() in app.py")
+    assert eng.run(tid) == TaskStatus.DONE
+    assert rt.calls[2:] == [("prepare", tid), ("release", tid, "remove")]
+
+
+def test_failed_task_keeps_container_for_inspection(
+    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+) -> None:
+    home.config_file.write_text("pipeline: {fix_rounds: 1}\n")
+    fakes = Fakes().happy()
+    fakes.claude.script["verify"] = [step(artifact=FAIL)]
+    rt = RecordingRuntime()
+    tid = new_task(db, gh_repo)
+    assert rt_engine(db, home, fakes, fake_github, rt).run(tid) == TaskStatus.FAILED
+    assert rt.calls[-1] == ("release", tid, "keep")
+
+
+def test_docker_problem_fails_task_with_clear_error(
+    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+) -> None:
+    rt = RecordingRuntime(fail_prepare=DockerError("Docker is not running — start Docker"))
+    tid = new_task(db, gh_repo)
+    assert rt_engine(db, home, Fakes().happy(), fake_github, rt).run(tid) == TaskStatus.FAILED
+    with db.session() as s:
+        err = [e for e in get_task(s, tid).events if e.type == "task.failed"][-1]
+        assert "Docker is not running" in err.payload["error"]
+    assert rt.calls[-1] == ("release", tid, "keep")
+
+
+def test_runtime_mode_comes_from_config(home: FactoryPaths) -> None:
+    from factory.containers.runtime import ContainerRuntime, runtime_for
+    from factory.core.config import load_config
+
+    home.ensure()
+    assert isinstance(runtime_for(load_config(home), home), ContainerRuntime)
+    home.config_file.write_text("runtime: {mode: host}\n")
+    assert isinstance(runtime_for(load_config(home), home), HostRuntime)

@@ -382,6 +382,14 @@ tag            = factory/<project-id>:<sha256(inputs)[:12]>
 ### 8.5 Docker availability (AC-10.9)
 A `docker.ping()` check at server start and before each task. If it fails: run `open -a Docker` and wait up to 90 s, otherwise fail the task with an actionable message.
 
+### 8.6 As built (M2)
+- `runtime.mode: container` (default) or `host` (the M1 behaviour), in the global config or `.factory.yaml`. Code: `containers/{docker,images,runtime,credentials}.py`.
+- **Toolchain layer**: a private Node (`COPY --from=node:20-bookworm-slim /usr/local /opt/factory-node`), so the project's own Node is never replaced. CLIs are pinned in `runtime.toolchain` (claude 2.1.346, codex 0.177.3, gemini 0.73.0). `/opt/factory/bin/<cli>` wrappers run native binaries directly (claude ships one) and JS entry points on the private Node. git/ca-certificates/coreutils come via apt/apk/microdnf. User uid 1000, `HOME=/home/agent`, with `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and the cache variables pointing into volumes.
+- **Base resolution**: `.factory.yaml image.dockerfile|name` → `.devcontainer/devcontainer.json` (`image` or `build.dockerfile`, JSONC) → root `Dockerfile` → stack image → `debian:bookworm-slim`. A project Dockerfile is built first as `factory/<project>-base:<hash>`. Tag = `factory/<project>:<sha256(toolchain rev, base spec/Dockerfile content, toolchain config)[:12]>`. Build output goes to `~/.factory/images/*.build.log`. (Lockfile hashing is deferred: setup runs per task anyway.)
+- **Task container** `factory-<task>`: mounts the workspace at `/workspace` and `~/.factory/tasks/<task>` at `/factory`, the 3 credential volumes, and `factory-cache-<project>` at `~/.cache`. Limits: `--cap-drop ALL`, `no-new-privileges`, cpus/memory, pids 1024. Stages are `docker exec -i … timeout -k 10 <s> <cli>`. Paths in prompts and requests are translated by `Executor.agent_path`. `commands.setup` runs once, after creation. Paused (stopped) while waiting for input; removed when done or cancelled; kept when failed (`factory cleanup`).
+- **Inside containers** the agents run with full autonomy for writing stages (claude `--dangerously-skip-permissions`, gemini `--approval-mode yolo`). Codex always uses `--dangerously-bypass-approvals-and-sandbox`, because its Landlock/seccomp sandbox can't nest in an unprivileged container. The engine reverts any change from read-only stages.
+- **Credentials** (ADR-3, refined by ADR-11): `factory login claude` stores a `claude setup-token` token (0600, `~/.factory/secrets/claude.token`) → `CLAUDE_CODE_OAUTH_TOKEN`. `factory login codex` imports `~/.codex/auth.json` into its volume (`--device` for an in-container login). Gemini uses `GEMINI_API_KEY`/`GOOGLE_API_KEY` from the environment (or `--interactive`). Values listed in `runtime.env_passthrough` are passed with `docker exec -e NAME` (the value comes from the environment, never argv). `factory doctor [--deep]` checks Docker, the toolchain image and each credential, and `--deep` sends a one-word prompt from a container.
+
 ---
 
 ## 9. Git workspace & delivery (ADR-1)
@@ -562,6 +570,8 @@ Each milestone goes Developer → QA, with its own commits on a feature branch.
 | **ADR-7** (M1) | `retry --from` **restores the tree with a new commit** (`git read-tree -u --reset`) instead of resetting the branch | Branch history only moves forward, so an already-pushed PR branch never needs a force-push (AC-11.3) | AC-4.1 |
 | **ADR-8** (M1) | **Host mode keeps CLI guard rails**: codex `workspace-write` sandbox, claude `acceptEdits` + tool whitelist, gemini `auto_edit`. Bypass flags only inside containers (M2) | Agents run on the real machine until containers exist | §7.3 |
 | **ADR-9** (M1) | Artifacts are taken from the agent's **final message** (JSON, fenced or bare), not from a file the agent writes | Works identically in read-only sandboxes and across all CLIs; codex reads it from `-o`, claude from `result` | §7.2/§7.4 |
+| **ADR-10** (M2) | Drive Docker through the **`docker` CLI** (subprocess), not the docker SDK | Follows Docker Desktop's active context/socket automatically, streams `build` output, adds no dependency, and is trivially faked in tests | §2, §8 |
+| **ADR-11** (M2) | Claude in containers uses a **`claude setup-token` token** (`CLAUDE_CODE_OAUTH_TOKEN`); Gemini uses the **API key** from the environment; only codex uses a credential volume by default | Keychain-stored claude credentials can't be copied; long-lived tokens/keys avoid refresh races between concurrent containers. Interactive volume logins remain available (`--interactive`) | ADR-3, AC-10.6 |
 
 ## 18. Remaining risks
 

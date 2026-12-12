@@ -1,0 +1,247 @@
+"""Operator commands (M2): login, doctor, image build, cleanup."""
+
+from __future__ import annotations
+
+import getpass
+import os
+import shutil
+from pathlib import Path
+from typing import Annotated
+
+import typer
+from rich.console import Console
+
+from factory.containers import credentials as creds
+from factory.containers.docker import Docker, DockerError
+from factory.containers.images import ImageBuilder, ImageError
+from factory.containers.runtime import cred_volume
+from factory.core.config import ConfigError, FactoryConfig, load_config
+from factory.core.db import Database
+from factory.core.models import Task, TaskStatus
+from factory.core.paths import FactoryPaths
+from factory.core.projects import ProjectError, get_project
+from factory.git.repo import GitError
+
+console = Console()
+err = Console(stderr=True)
+
+HomeOpt = Annotated[
+    Path | None,
+    typer.Option(
+        "--home", help="Factory state directory.", envvar="FACTORY_HOME", show_envvar=False
+    ),
+]
+OK, BAD, WARN = "[green]✓[/green]", "[red]✗[/red]", "[yellow]•[/yellow]"
+
+
+def _setup(home: Path | None) -> tuple[FactoryPaths, FactoryConfig]:
+    paths = FactoryPaths.resolve(home)
+    paths.ensure()
+    try:
+        return paths, load_config(paths)
+    except ConfigError as exc:
+        err.print(f"[red]{exc}[/red]")
+        raise typer.Exit(2) from exc
+
+
+def _toolchain(paths: FactoryPaths, cfg: FactoryConfig, docker: Docker) -> str:
+    docker.ensure_running(on_wait=console.print)
+    builder = ImageBuilder(docker, paths.home / "images")
+    with console.status("Preparing the factory toolchain image (first time: a few minutes)…"):
+        return builder.toolchain_image(cfg)
+
+
+def register_commands(app: typer.Typer) -> None:
+    @app.command("login")
+    def login_cmd(
+        backend: Annotated[str, typer.Argument(help="claude | codex | gemini")],
+        device: Annotated[
+            bool,
+            typer.Option(
+                "--device", help="codex: device-code login in a container instead of importing"
+            ),
+        ] = False,
+        interactive: Annotated[
+            bool, typer.Option("--interactive", help="claude/gemini: log in inside a container")
+        ] = False,
+        home: HomeOpt = None,
+    ) -> None:
+        """Give task containers access to an LLM backend (one-time)."""
+        if backend not in creds.BACKENDS:
+            raise typer.BadParameter(f"choose one of: {', '.join(creds.BACKENDS)}")
+        paths, cfg = _setup(home)
+        docker = Docker()
+        try:
+            if backend == "claude" and not interactive:
+                console.print(
+                    "Run [bold]claude setup-token[/bold] in another terminal (it opens "
+                    "your browser), then paste the token here. Input is hidden."
+                )
+                token = getpass.getpass("Claude token: ")
+                path = creds.save_claude_token(paths, token)
+                console.print(
+                    f"{OK} saved to {path} (owner-only). Containers receive it as "
+                    "CLAUDE_CODE_OAUTH_TOKEN."
+                )
+                return
+            if backend == "gemini" and not interactive:
+                key = next(
+                    (k for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY") if os.environ.get(k)), None
+                )
+                if key:
+                    console.print(
+                        f"{OK} {key} is set in your environment; containers get it "
+                        "automatically. Nothing to do."
+                    )
+                    return
+                console.print(
+                    f"{WARN} No GEMINI_API_KEY in this environment — starting an "
+                    "interactive login instead."
+                )
+            image = _toolchain(paths, cfg, docker)
+            if backend == "codex" and not device:
+                source = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")) / "auth.json"
+                creds.import_codex_auth(docker, image, source)
+                console.print(
+                    f"{OK} imported {source} into volume {cred_volume('codex')}. "
+                    "Token refreshes stay in the volume."
+                )
+                return
+            console.print(
+                f"Starting {backend} in a container. Complete the login, then exit "
+                f"the CLI{' (/exit)' if backend != 'codex' else ''}."
+            )
+            code = creds.interactive_login(docker, image, backend)
+            if code != 0:
+                raise typer.Exit(code)
+            console.print(f"{OK} login stored in volume {cred_volume(backend)}")
+        except (DockerError, ImageError, ValueError) as exc:
+            err.print(f"{BAD} {exc}")
+            raise typer.Exit(1) from exc
+
+    @app.command("doctor")
+    def doctor_cmd(
+        deep: Annotated[
+            bool,
+            typer.Option(
+                "--deep", help="Also send a one-word prompt to each backend from a container."
+            ),
+        ] = False,
+        home: HomeOpt = None,
+    ) -> None:
+        """Check Docker, images and LLM credentials."""
+        paths, cfg = _setup(home)
+        problems = 0
+        docker = Docker()
+        console.print(f"runtime mode: [bold]{cfg.runtime.mode}[/bold]")
+        for tool in ("git", "gh"):
+            found = shutil.which(tool)
+            console.print(f"{OK if found else BAD} {tool}: {found or 'not found'}")
+            problems += not found
+        if cfg.runtime.mode == "host":
+            for cli in creds.BACKENDS:
+                found = shutil.which(cli)
+                console.print(f"{OK if found else WARN} host {cli}: {found or 'not found'}")
+            raise typer.Exit(1 if problems else 0)
+        if not docker.running():
+            console.print(f"{BAD} Docker is not running — start Docker Desktop (open -a Docker)")
+            raise typer.Exit(1)
+        console.print(f"{OK} Docker is running")
+        try:
+            image = _toolchain(paths, cfg, docker)
+            console.print(f"{OK} toolchain image {image}")
+        except (DockerError, ImageError) as exc:
+            console.print(f"{BAD} toolchain image: {exc}")
+            raise typer.Exit(1) from exc
+        env = {k: os.environ[k] for k in cfg.runtime.env_passthrough if os.environ.get(k)}
+        token = paths.secrets / "claude.token"
+        if "CLAUDE_CODE_OAUTH_TOKEN" not in env and token.exists():
+            env["CLAUDE_CODE_OAUTH_TOKEN"] = token.read_text().strip()
+        for backend in creds.BACKENDS:
+            st = creds.status(backend, docker=docker, image=image, paths=paths, cfg=cfg)
+            line = f"{OK if st.ok else BAD} {backend}: {st.source}"
+            if st.ok and deep:
+                model = next(
+                    (bc.model for k, bc in cfg.backends.items() if k.value == backend), None
+                )
+                with console.status(f"asking {backend}…"):
+                    ok, detail = creds.deep_check(
+                        backend, docker=docker, image=image, env=env, model=model
+                    )
+                line += f" — live check: {'[green]' if ok else '[red]'}{detail}[/]"
+                problems += not ok
+            problems += not st.ok
+            console.print(line)
+        if problems:
+            console.print(f"\n{problems} problem(s) found.")
+            raise typer.Exit(1)
+        console.print("\nAll good.")
+
+    image_app = typer.Typer(help="Project images.", no_args_is_help=True)
+    app.add_typer(image_app, name="image")
+
+    @image_app.command("build")
+    def image_build_cmd(
+        project: Annotated[str, typer.Argument(help="Project id, name or path.")] = ".",
+        home: HomeOpt = None,
+    ) -> None:
+        """Build (or confirm up to date) a project's container image."""
+        paths, _ = _setup(home)
+        db = Database(paths.db_file)
+        db.migrate()
+        docker = Docker()
+        try:
+            with db.session() as s:
+                p = get_project(s, project)
+                pid, repo, stack = p.id, Path(p.path), list(p.stack.get("languages", []))
+            cfg = load_config(paths, repo)
+            docker.ensure_running(on_wait=console.print)
+            tag = ImageBuilder(docker, paths.home / "images").project_image(
+                pid,
+                repo,
+                cfg,
+                stack,
+                on_line=console.print,
+            )
+        except (ProjectError, ConfigError, DockerError, ImageError, GitError) as exc:
+            err.print(f"{BAD} {exc}")
+            raise typer.Exit(1) from exc
+        console.print(f"{OK} {tag}")
+
+    @app.command("cleanup")
+    def cleanup_cmd(
+        all_: Annotated[
+            bool,
+            typer.Option("--all", help="Remove every factory container, including running ones."),
+        ] = False,
+        workspaces: Annotated[
+            bool, typer.Option("--workspaces", help="Also delete clones of done/cancelled tasks.")
+        ] = False,
+        home: HomeOpt = None,
+    ) -> None:
+        """Remove leftover task containers (kept after failures) and old workspaces."""
+        paths, _ = _setup(home)
+        db = Database(paths.db_file)
+        db.migrate()
+        docker = Docker()
+        finished = {TaskStatus.DONE, TaskStatus.CANCELLED, TaskStatus.FAILED}
+        removed = 0
+        with db.session() as s:
+            if docker.running():
+                for name in docker.list_containers("factory.task"):
+                    task = s.get(Task, name.removeprefix("factory-"))
+                    if all_ or task is None or task.status in finished:
+                        docker.remove(name)
+                        removed += 1
+            console.print(f"{OK} removed {removed} container(s)")
+            if workspaces:
+                n = 0
+                for ws in paths.workspaces.iterdir() if paths.workspaces.exists() else []:
+                    task = s.get(Task, ws.name)
+                    if task is None or task.status in {TaskStatus.DONE, TaskStatus.CANCELLED}:
+                        shutil.rmtree(ws)
+                        n += 1
+                console.print(f"{OK} removed {n} workspace(s)")
+
+
+__all__ = ["register_commands"]

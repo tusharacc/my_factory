@@ -89,7 +89,7 @@ class TestGemini:
 
     def test_json_error_is_classified(self) -> None:
         out = json.dumps({"error": {"message": "Please set an Auth method", "code": 41}})
-        assert GeminiBackend().classify(ExecResult(0, out, "", 1)) is ErrorKind.OTHER
+        assert GeminiBackend().classify(ExecResult(0, out, "", 1)) is ErrorKind.AUTH
         quota = json.dumps({"error": {"message": "Resource exhausted: quota"}})
         assert GeminiBackend().classify(ExecResult(1, quota, "", 1)) is ErrorKind.RATE_LIMIT
         login = json.dumps({"error": {"message": "Manual authorization is required"}})
@@ -202,3 +202,11 @@ def test_redact_bearer_keeps_prefix() -> None:
     assert (
         redact("Authorization: Bearer abcdefghijklmnopqrstu") == "Authorization: Bearer [REDACTED]"
     )
+
+
+def test_gemini_missing_auth_method_is_auth_error() -> None:
+    from factory.backends.base import ErrorKind, ExecResult
+    from factory.backends.cli import GeminiBackend
+
+    res = ExecResult(41, "", "Please set an Auth method in your settings.json", 1.0)
+    assert GeminiBackend().classify(res) is ErrorKind.AUTH

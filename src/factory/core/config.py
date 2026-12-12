@@ -90,6 +90,25 @@ class PipelineConfig(_Model):
     allow_same_review_backend: bool = False
 
 
+class ToolchainConfig(_Model):
+    """What the factory layers onto every project image (design §8.1). Versions are pinned to
+    the ones verified with the adapters; bump deliberately."""
+
+    node_image: str = "node:20-bookworm-slim"
+    claude: str = "2.1.346"
+    codex: str = "0.177.3"
+    gemini: str = "0.73.0"
+    install_packages: bool = True  # git, ca-certificates, coreutils
+    install_clis: bool = True
+
+
+class RuntimeConfig(_Model):
+    mode: Literal["container", "host"] = "container"
+    # Host environment variables passed into task containers when set (LLM credentials only).
+    env_passthrough: list[str] = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]
+    toolchain: ToolchainConfig = ToolchainConfig()
+
+
 class NetworkConfig(_Model):
     mode: Literal["open", "restricted"] = "open"
     allow: list[str] = []
@@ -152,6 +171,7 @@ class FactoryConfig(_Model):
     roles: dict[Role, RoleConfig] = Field(default_factory=_default_roles)
     pipeline: PipelineConfig = PipelineConfig()
     network: NetworkConfig = NetworkConfig()
+    runtime: RuntimeConfig = RuntimeConfig()
     # Project-level settings (meaningful in .factory.yaml, defaults otherwise).
     commands: CommandsConfig = CommandsConfig()
     image: ImageConfig = ImageConfig()
@@ -184,6 +204,7 @@ PROJECT_KEYS = frozenset(
         "requirements",
         "limits",
         "backends",
+        "runtime",
     }
 )
 

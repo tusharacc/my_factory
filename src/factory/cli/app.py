@@ -9,7 +9,7 @@ import typer
 from rich.console import Console
 
 from factory import __version__
-from factory.cli.work import register_commands
+from factory.cli import system, work
 from factory.core.config import ConfigError, dump_yaml, load_config, write_default_config
 from factory.core.db import Database, current_revision, head_revision
 from factory.core.paths import FactoryPaths
@@ -140,7 +140,8 @@ def db_status(home: HomeOpt = None) -> None:
     console.print(f"current={cur} head={head} — {state}")
 
 
-register_commands(app)
+work.register_commands(app)
+system.register_commands(app)
 
 
 def main() -> None:

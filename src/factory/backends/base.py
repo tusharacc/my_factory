@@ -21,6 +21,10 @@ from typing import Protocol
 
 @dataclass
 class AgentRequest:
+    """One agent invocation. ``workspace``/``out_dir``/``images`` are paths *as the agent sees
+    them* (inside the container in container mode); ``host_*`` are the same places on the host.
+    """
+
     role: str
     stage: str
     prompt: str
@@ -31,6 +35,13 @@ class AgentRequest:
     timeout_s: int = 1200
     allowed_commands: list[str] = field(default_factory=list)  # e.g. test/lint commands
     images: list[Path] = field(default_factory=list)
+    sandboxed: bool = False  # True inside a task container: the container is the sandbox
+    host_workspace: Path | None = None
+    host_out_dir: Path | None = None
+
+    def __post_init__(self) -> None:
+        self.host_workspace = self.host_workspace or self.workspace
+        self.host_out_dir = self.host_out_dir or self.out_dir
 
 
 @dataclass
@@ -60,13 +71,24 @@ class AgentResponse:
 
 
 class Executor(Protocol):
+    sandboxed: bool
+
     def run(
         self, argv: list[str], *, stdin: str | None, cwd: Path, timeout_s: int
     ) -> ExecResult: ...
 
+    def agent_path(self, host_path: Path) -> Path:
+        """Where ``host_path`` appears to the agent."""
+        ...
+
 
 class HostExecutor:
     """Runs commands on the host in their own process group, killed on timeout."""
+
+    sandboxed = False
+
+    def agent_path(self, host_path: Path) -> Path:
+        return host_path
 
     def run(self, argv: list[str], *, stdin: str | None, cwd: Path, timeout_s: int) -> ExecResult:
         start = time.monotonic()
@@ -98,7 +120,7 @@ class HostExecutor:
 
 _AUTH_RE = re.compile(
     r"not logged in|please run /login|unauthori[sz]ed|authentication|invalid api key|"
-    r"manual authorization is required|login required|401\b",
+    r"manual authorization is required|login required|set an auth method|401\b",
     re.I,
 )
 # Interactive login prompts can appear with exit code 0 (seen with gemini 0.3.x).
