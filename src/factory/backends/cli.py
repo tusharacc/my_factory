@@ -1,0 +1,154 @@
+"""Adapters for the claude, codex and gemini CLIs in **host mode** (M1).
+
+Host mode keeps each CLI's own guard rails on: codex runs in its workspace-write
+sandbox, claude auto-accepts edits but only whitelisted tools, gemini auto-accepts
+edits only. Fully autonomous flags are reserved for container mode (M2), where the
+container is the sandbox (design §7.3).
+"""
+
+from __future__ import annotations
+
+import json
+
+from factory.backends.base import AgentRequest, Backend, ErrorKind, ExecResult
+
+_READ_TOOLS = [
+    "Read",
+    "Grep",
+    "Glob",
+    "Bash(git log:*)",
+    "Bash(git diff:*)",
+    "Bash(git status:*)",
+    "Bash(git show:*)",
+    "Bash(ls:*)",
+]
+_WRITE_TOOLS = ["Edit", "MultiEdit", "Write"]
+
+
+class ClaudeBackend(Backend):
+    name = "claude"
+
+    def command(self, req: AgentRequest) -> list[str]:
+        tools = list(_READ_TOOLS)
+        if req.writes_code:
+            tools += _WRITE_TOOLS + [f"Bash({c}:*)" for c in req.allowed_commands]
+        argv = [
+            "claude",
+            "-p",
+            "--output-format",
+            "json",
+            "--permission-mode",
+            "acceptEdits",
+            "--add-dir",
+            str(req.out_dir),
+            "--allowedTools",
+            ",".join(tools),
+            # Isolation: no user-level settings (hooks, plugins) and no personal MCP servers.
+            "--setting-sources",
+            "project,local",
+            "--strict-mcp-config",
+        ]
+        if req.model:
+            argv += ["--model", req.model]
+        return argv
+
+    def final_message(self, result: ExecResult, req: AgentRequest) -> str:
+        try:
+            data = json.loads(result.stdout)
+        except json.JSONDecodeError:
+            return result.stdout
+        return str(data.get("result", "")) if isinstance(data, dict) else result.stdout
+
+    def classify(self, result: ExecResult) -> ErrorKind:
+        kind = super().classify(result)
+        if kind is ErrorKind.NONE:
+            try:
+                data = json.loads(result.stdout)
+            except json.JSONDecodeError:
+                return kind
+            if isinstance(data, dict) and data.get("is_error"):
+                text = str(data.get("result", ""))
+                return super().classify(ExecResult(1, text, text, result.seconds))
+        return kind
+
+
+class CodexBackend(Backend):
+    name = "codex"
+
+    def _last_message_file(self, req: AgentRequest) -> str:
+        return str(req.out_dir / "codex-last-message.txt")
+
+    def command(self, req: AgentRequest) -> list[str]:
+        argv = [
+            "codex",
+            "exec",
+            "--skip-git-repo-check",
+            "--color",
+            "never",
+            "-C",
+            str(req.workspace),
+            "-s",
+            "workspace-write" if req.writes_code else "read-only",
+            "-o",
+            self._last_message_file(req),
+        ]
+        if req.model:
+            argv += ["-m", req.model]
+        for img in req.images:
+            argv += ["-i", str(img)]
+        argv.append("-")  # prompt from stdin
+        return argv
+
+    def final_message(self, result: ExecResult, req: AgentRequest) -> str:
+        path = req.out_dir / "codex-last-message.txt"
+        return path.read_text(encoding="utf-8") if path.exists() else result.stdout
+
+
+class GeminiBackend(Backend):
+    """gemini CLI >= 0.73. Auth comes from the user's own setup (GEMINI_API_KEY or login).
+
+    ``--skip-trust``: task workspaces are fresh clones the factory created, which gemini would
+    otherwise refuse to run in headlessly.
+    """
+
+    name = "gemini"
+
+    def command(self, req: AgentRequest) -> list[str]:
+        argv = [
+            "gemini",
+            "--skip-trust",
+            "--output-format",
+            "json",
+            "--approval-mode",
+            "auto_edit" if req.writes_code else "default",
+            "-p",
+            "Follow the instructions given on standard input.",
+        ]
+        if req.model:
+            argv += ["-m", req.model]
+        return argv
+
+    @staticmethod
+    def _json(stdout: str) -> dict[str, object] | None:
+        start = stdout.find("{")
+        if start < 0:
+            return None
+        try:
+            data = json.loads(stdout[start:])
+        except json.JSONDecodeError:
+            return None
+        return data if isinstance(data, dict) else None
+
+    def final_message(self, result: ExecResult, req: AgentRequest) -> str:
+        data = self._json(result.stdout)
+        return str(data.get("response") or "") if data else result.stdout
+
+    def classify(self, result: ExecResult) -> ErrorKind:
+        kind = super().classify(result)
+        data = self._json(result.stdout)
+        if data and data.get("error"):
+            err = data["error"]
+            text = json.dumps(err) if not isinstance(err, str) else err
+            inner = super().classify(ExecResult(1, text, text, result.seconds))
+            return inner if kind is ErrorKind.NONE else kind
+        return kind

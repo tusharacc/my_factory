@@ -49,7 +49,7 @@ uv sync --quiet
 # `uv run factory` re-applies the flag (uv quirk), so this script calls .venv/bin/factory directly.
 unhide_pth() { find .venv/lib -maxdepth 3 -name '*.pth' -exec chflags nohidden {} + 2>/dev/null || true; }
 unhide_pth
-FACTORY=.venv/bin/factory
+FACTORY=bin/factory  # wrapper: independent of the hidden .pth issue
 ok "Dependencies installed (.venv)"
 
 if [ "$GLOBAL" = 1 ]; then

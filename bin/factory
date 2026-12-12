@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Development entry point: runs the CLI from this checkout without relying on the
+# editable-install .pth file (macOS keeps re-hiding it; Python 3.12.7+ skips hidden .pth files).
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}" exec "$ROOT/.venv/bin/python" -m factory "$@"

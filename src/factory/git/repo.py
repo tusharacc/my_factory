@@ -1,0 +1,190 @@
+"""Thin, typed wrapper over the ``git`` CLI."""
+
+from __future__ import annotations
+
+import re
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+
+class GitError(Exception):
+    pass
+
+
+def git(*args: str, cwd: Path, check: bool = True, timeout: int = 300, strip: bool = True) -> str:
+    """Run ``git`` and return stripped stdout. Raises GitError on failure when ``check``."""
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        env=None,
+    )
+    if check and proc.returncode != 0:
+        raise GitError(f"git {' '.join(args)} failed: {proc.stderr.strip() or proc.stdout.strip()}")
+    return proc.stdout.strip() if strip else proc.stdout
+
+
+def toplevel(path: Path) -> Path:
+    try:
+        return Path(git("rev-parse", "--show-toplevel", cwd=path))
+    except (GitError, FileNotFoundError, NotADirectoryError) as exc:
+        raise GitError(f"{path} is not inside a git repository") from exc
+
+
+def remote_url(repo: Path, name: str = "origin") -> str | None:
+    """The configured URL, as written (``git remote get-url`` would apply insteadOf rewrites)."""
+    url = git("config", "--get", f"remote.{name}.url", cwd=repo, check=False)
+    return url or None
+
+
+def default_branch(repo: Path) -> str:
+    """origin/HEAD if known, else the current branch, else 'main'."""
+    ref = git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", cwd=repo, check=False)
+    if ref:
+        return ref.rsplit("/", 1)[-1]
+    current = git("branch", "--show-current", cwd=repo, check=False)
+    return current or "main"
+
+
+_GITHUB_RE = re.compile(r"github\.com[:/](?P<owner>[\w.-]+)/(?P<repo>[\w.-]+?)(?:\.git)?/?$")
+
+
+def github_slug(url: str | None) -> str | None:
+    """'owner/repo' for a GitHub remote URL (https or ssh), else None."""
+    if not url:
+        return None
+    m = _GITHUB_RE.search(url.strip())
+    return f"{m['owner']}/{m['repo']}" if m else None
+
+
+# Build output agents create while running tests. Ignored locally in each task clone
+# (.git/info/exclude is never committed), so it can't end up in a factory commit.
+LOCAL_EXCLUDES = [
+    "__pycache__/",
+    "*.pyc",
+    ".pytest_cache/",
+    ".mypy_cache/",
+    ".ruff_cache/",
+    ".coverage",
+    "htmlcov/",
+    ".venv/",
+    "venv/",
+    "node_modules/",
+    ".next/",
+    "dist/",
+    "build/",
+    "target/",
+    ".DS_Store",
+    ".claude/checkpoints/",
+]
+
+
+@dataclass
+class Workspace:
+    """An isolated clone used by one task (design §9, ADR-1)."""
+
+    path: Path
+
+    def head(self) -> str:
+        return git("rev-parse", "HEAD", cwd=self.path)
+
+    def is_dirty(self) -> bool:
+        return bool(git("status", "--porcelain", cwd=self.path))
+
+    def changed_files(self) -> list[str]:
+        out = git("status", "--porcelain", "--untracked-files=all", cwd=self.path, strip=False)
+        return [line[3:] for line in out.splitlines() if line.strip()]
+
+    def commit_all(self, message: str) -> str | None:
+        """Stage and commit everything. Returns the new commit SHA, or None if nothing changed."""
+        if not self.is_dirty():
+            return None
+        git("add", "-A", cwd=self.path)
+        git("commit", "--quiet", "--no-verify", "-m", message, cwd=self.path)
+        return self.head()
+
+    def revert_changes(self) -> None:
+        """Discard uncommitted changes, including untracked files."""
+        git("reset", "--hard", "--quiet", cwd=self.path)
+        git("clean", "-fdq", cwd=self.path)
+
+    def reset_to(self, sha: str) -> None:
+        git("reset", "--hard", "--quiet", sha, cwd=self.path)
+        git("clean", "-fdq", cwd=self.path)
+
+    def restore_to(self, sha: str, message: str) -> str | None:
+        """Make the tree match ``sha`` with a *new* commit, so history only moves forward
+        and an already-pushed branch never needs a force-push. Returns the commit or None."""
+        self.revert_changes()
+        git("read-tree", "-u", "--reset", sha, cwd=self.path)
+        return self.commit_all(message)
+
+    def diff(self, base: str, max_chars: int = 60_000) -> str:
+        text = git("diff", f"{base}...HEAD", cwd=self.path, check=False)
+        if len(text) > max_chars:
+            return text[:max_chars] + f"\n… (diff truncated, {len(text)} chars total)"
+        return text
+
+    def diff_stat(self, base: str) -> str:
+        return git("diff", "--stat", f"{base}...HEAD", cwd=self.path, check=False)
+
+    def current_branch(self) -> str:
+        return git("branch", "--show-current", cwd=self.path)
+
+
+def create_workspace(
+    project_path: Path,
+    dest: Path,
+    branch: str,
+    default: str,
+    github_url: str | None,
+) -> tuple[Workspace, str]:
+    """Clone ``project_path`` into ``dest`` and create ``branch``.
+
+    The branch starts from the GitHub default branch when reachable (so a dirty or
+    stale local checkout doesn't leak in), else from the local default branch.
+    Returns the workspace and the base ref the branch was created from.
+    The user's own repository is never modified.
+    """
+    if dest.exists() and (dest / ".git").exists():
+        ws = Workspace(dest)
+        return ws, _base_ref(ws, default)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    git(
+        "clone",
+        "--quiet",
+        "--local",
+        "--no-checkout",
+        str(project_path),
+        str(dest),
+        cwd=dest.parent,
+    )
+    # Keep the local clone source reachable as 'local'; 'origin' becomes GitHub when known.
+    git("remote", "rename", "origin", "local", cwd=dest)
+    base = f"local/{default}"
+    if github_url:
+        git("remote", "add", "origin", github_url, cwd=dest)
+        fetched = subprocess.run(
+            ["git", "fetch", "--quiet", "origin", default],
+            cwd=dest,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if fetched.returncode == 0:
+            base = f"origin/{default}"
+    git("checkout", "--quiet", "-b", branch, base, cwd=dest)
+    git("config", "factory.base", base, cwd=dest)
+    exclude = dest / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    with exclude.open("a", encoding="utf-8") as fh:
+        fh.write("\n# added by my-factory\n" + "\n".join(LOCAL_EXCLUDES) + "\n")
+    return Workspace(dest), base
+
+
+def _base_ref(ws: Workspace, default: str) -> str:
+    stored = git("config", "--get", "factory.base", cwd=ws.path, check=False)
+    return stored or f"local/{default}"

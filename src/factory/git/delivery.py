@@ -1,0 +1,140 @@
+"""Host-side delivery: push the task branch and open a draft PR (design §9, AC-11.2/11.3).
+
+Only this module talks to GitHub. Containers never receive GitHub credentials.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+
+from factory.git.repo import GitError, Workspace, git
+
+
+class DeliveryError(Exception):
+    pass
+
+
+@dataclass
+class DeliveryResult:
+    url: str  # PR URL, or a description of the local branch
+    kind: str  # "pr" | "local"
+
+
+class GitHubClient(Protocol):
+    def find_pr(self, repo: str, branch: str) -> str | None: ...
+    def create_draft_pr(self, repo: str, head: str, base: str, title: str, body: str) -> str: ...
+    def update_pr(self, repo: str, url: str, title: str, body: str) -> None: ...
+
+
+class GhCli:
+    """GitHubClient backed by the authenticated ``gh`` CLI."""
+
+    def _gh(self, *args: str) -> str:
+        proc = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=120)
+        if proc.returncode != 0:
+            raise DeliveryError(
+                f"gh {args[0]} {args[1] if len(args) > 1 else ''} failed: {proc.stderr.strip()}"
+            )
+        return proc.stdout.strip()
+
+    def find_pr(self, repo: str, branch: str) -> str | None:
+        out = self._gh(
+            "pr",
+            "list",
+            "--repo",
+            repo,
+            "--head",
+            branch,
+            "--state",
+            "open",
+            "--json",
+            "url",
+            "--limit",
+            "1",
+        )
+        items = json.loads(out or "[]")
+        return items[0]["url"] if items else None
+
+    def create_draft_pr(self, repo: str, head: str, base: str, title: str, body: str) -> str:
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+            f.write(body)
+            body_file = f.name
+        try:
+            return self._gh(
+                "pr",
+                "create",
+                "--repo",
+                repo,
+                "--draft",
+                "--head",
+                head,
+                "--base",
+                base,
+                "--title",
+                title,
+                "--body-file",
+                body_file,
+            )
+        finally:
+            Path(body_file).unlink(missing_ok=True)
+
+    def update_pr(self, repo: str, url: str, title: str, body: str) -> None:
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+            f.write(body)
+            body_file = f.name
+        try:
+            self._gh("pr", "edit", url, "--repo", repo, "--title", title, "--body-file", body_file)
+        finally:
+            Path(body_file).unlink(missing_ok=True)
+
+
+def deliver(
+    ws: Workspace,
+    *,
+    branch: str,
+    default_branch: str,
+    branch_prefix: str,
+    github_repo: str | None,
+    title: str,
+    body: str,
+    github: GitHubClient,
+) -> DeliveryResult:
+    """Push ``branch`` and open/update a draft PR, or hand the branch to the local repo."""
+    if branch == default_branch or not branch.startswith(branch_prefix):
+        raise DeliveryError(
+            f"refusing to deliver branch {branch!r}: only {branch_prefix}* "
+            f"branches are pushed, never {default_branch!r}"
+        )
+    if github_repo:
+        try:
+            git("push", "--quiet", "-u", "origin", f"{branch}:{branch}", cwd=ws.path)
+        except GitError as exc:
+            raise DeliveryError(_explain_push(exc, branch)) from exc
+        existing = github.find_pr(github_repo, branch)
+        if existing:
+            github.update_pr(github_repo, existing, title, body)
+            return DeliveryResult(existing, "pr")
+        return DeliveryResult(
+            github.create_draft_pr(github_repo, branch, default_branch, title, body), "pr"
+        )
+    # No GitHub remote: create/update the branch in the user's repo (their checkout is untouched).
+    try:
+        git("push", "--quiet", "local", f"{branch}:{branch}", cwd=ws.path)
+    except GitError as exc:
+        raise DeliveryError(_explain_push(exc, branch)) from exc
+    return DeliveryResult(f"local branch {branch}", "local")
+
+
+def _explain_push(exc: GitError, branch: str) -> str:
+    msg = str(exc)
+    if "non-fast-forward" in msg or "rejected" in msg:
+        return (
+            f"{msg}\nThe branch {branch} was rewritten (e.g. by `factory retry --from`). "
+            "The factory never force-pushes: delete the old branch, then retry `deliver`."
+        )
+    return msg

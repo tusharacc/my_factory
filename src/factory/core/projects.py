@@ -1,0 +1,106 @@
+"""Project registry (US-5)."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from factory.core.ids import slugify
+from factory.core.models import Project
+from factory.git.repo import default_branch, remote_url, toplevel
+
+_STACK_MARKERS = {
+    "node": ("package.json",),
+    "python": ("pyproject.toml", "requirements.txt", "setup.py"),
+    "go": ("go.mod",),
+    "rust": ("Cargo.toml",),
+    "java": ("pom.xml", "build.gradle", "build.gradle.kts"),
+}
+
+
+class ProjectError(Exception):
+    pass
+
+
+def detect_stack(repo: Path) -> list[str]:
+    return [
+        name for name, files in _STACK_MARKERS.items() if any((repo / f).exists() for f in files)
+    ]
+
+
+def project_id_for(repo: Path) -> str:
+    digest = hashlib.sha1(str(repo).encode()).hexdigest()[:6]
+    return f"{slugify(repo.name, 30)}-{digest}"
+
+
+def find_by_path(session: Session, path: Path) -> Project | None:
+    try:
+        repo = toplevel(path.expanduser().resolve())
+    except Exception:
+        return None
+    return session.scalar(select(Project).where(Project.path == str(repo)))
+
+
+def get_project(session: Session, ref: str) -> Project:
+    """Look a project up by id, name or path."""
+    p = session.get(Project, ref)
+    if p:
+        return p
+    by_name = session.scalars(select(Project).where(Project.name == ref)).all()
+    if len(by_name) == 1:
+        return by_name[0]
+    if len(by_name) > 1:
+        raise ProjectError(f"several projects are named {ref!r}; use the id")
+    by_path = find_by_path(session, Path(ref))
+    if by_path:
+        return by_path
+    raise ProjectError(f"unknown project {ref!r} (see `factory projects`)")
+
+
+def register(session: Session, path: Path, *, watched: bool = True) -> tuple[Project, bool]:
+    """Register the repo containing ``path``. Returns (project, created).
+
+    Re-registering refreshes remote/branch/stack and can turn watching on.
+    """
+    try:
+        repo = toplevel(path.expanduser().resolve())
+    except Exception as exc:
+        raise ProjectError(str(exc)) from exc
+    remote = remote_url(repo)
+    existing = session.scalar(select(Project).where(Project.path == str(repo)))
+    stack = {"languages": detect_stack(repo)}
+    if existing:
+        existing.remote = remote
+        existing.default_branch = default_branch(repo)
+        existing.stack = stack
+        existing.watched = existing.watched or watched
+        return existing, False
+    project = Project(
+        id=project_id_for(repo),
+        name=repo.name,
+        path=str(repo),
+        remote=remote,
+        default_branch=default_branch(repo),
+        watched=watched,
+        stack=stack,
+    )
+    session.add(project)
+    session.flush()
+    return project, True
+
+
+def unregister(session: Session, ref: str) -> Project:
+    project = get_project(session, ref)
+    if project.tasks:
+        # Keep history: stop watching instead of deleting.
+        project.watched = False
+    else:
+        session.delete(project)
+    return project
+
+
+def list_projects(session: Session) -> list[Project]:
+    return list(session.scalars(select(Project).order_by(Project.name)))

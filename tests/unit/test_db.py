@@ -44,12 +44,12 @@ def add_task(db: Database, task_id: str = "t-20261212-0001") -> None:
 def test_migration_creates_schema(db: Database) -> None:
     tables = set(inspect(db.engine).get_table_names())
     assert tables >= EXPECTED_TABLES
-    assert current_revision(db.engine) == head_revision(db.engine) == "0001"
+    assert current_revision(db.engine) == head_revision(db.engine) == "0002"
 
 
 def test_migrate_is_idempotent(db: Database) -> None:
     db.migrate()
-    assert current_revision(db.engine) == "0001"
+    assert current_revision(db.engine) == "0002"
 
 
 def test_wal_and_foreign_keys_enabled(db: Database) -> None:
