@@ -1,7 +1,4 @@
-"""``factory`` command-line interface.
-
-M0 provides setup and inspection commands; task commands arrive in M1.
-"""
+"""``factory`` command-line interface."""
 
 from __future__ import annotations
 
@@ -12,6 +9,7 @@ import typer
 from rich.console import Console
 
 from factory import __version__
+from factory.cli.work import register_commands
 from factory.core.config import ConfigError, dump_yaml, load_config, write_default_config
 from factory.core.db import Database, current_revision, head_revision
 from factory.core.paths import FactoryPaths
@@ -140,6 +138,9 @@ def db_status(home: HomeOpt = None) -> None:
     cur, head = current_revision(db.engine), head_revision(db.engine)
     state = "[green]up to date[/green]" if cur == head else "[yellow]upgrade needed[/yellow]"
     console.print(f"current={cur} head={head} — {state}")
+
+
+register_commands(app)
 
 
 def main() -> None:

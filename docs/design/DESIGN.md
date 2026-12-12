@@ -559,6 +559,9 @@ Each milestone goes Developer → QA, with its own commits on a feature branch.
 | **ADR-4** | **Deterministic Foreman** (engine code); Foreman LLM only for failure decisions + PR summary | Cheaper, faster, predictable, testable | AC-7.1 / Foreman role |
 | **ADR-5** | **Detailed use cases authored as YAML**, Markdown rendered from a template | Guarantees the Cockburn template and enables semantic diffs and stable IDs | AC-ANL-1/3 (files still produced) |
 | **ADR-6** | Task containers are **stopped** while waiting for input/approval | Frees concurrency slots without losing installed state | AC-10.3 |
+| **ADR-7** (M1) | `retry --from` **restores the tree with a new commit** (`git read-tree -u --reset`) instead of resetting the branch | Branch history only moves forward, so an already-pushed PR branch never needs a force-push (AC-11.3) | AC-4.1 |
+| **ADR-8** (M1) | **Host mode keeps CLI guard rails**: codex `workspace-write` sandbox, claude `acceptEdits` + tool whitelist, gemini `auto_edit`. Bypass flags only inside containers (M2) | Agents run on the real machine until containers exist | §7.3 |
+| **ADR-9** (M1) | Artifacts are taken from the agent's **final message** (JSON, fenced or bare), not from a file the agent writes | Works identically in read-only sandboxes and across all CLIs; codex reads it from `-o`, claude from `result` | §7.2/§7.4 |
 
 ## 18. Remaining risks
 

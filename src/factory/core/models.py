@@ -35,6 +35,8 @@ class StageStatus(StrEnum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     SKIPPED = "skipped"
+    WAITING = "waiting"  # agent asked a question; re-runs after the answer
+    SUPERSEDED = "superseded"  # replaced by `factory retry --from`
 
 
 class TaskSource(StrEnum):
@@ -106,6 +108,7 @@ class StageRun(Base):
     backend: Mapped[str | None]
     model: Mapped[str | None]
     artifact_path: Mapped[str | None]
+    head_before: Mapped[str | None]  # workspace commit when the stage started (for retry --from)
     started_at: Mapped[datetime] = mapped_column(default=utcnow)
     ended_at: Mapped[datetime | None]
     error: Mapped[str | None]

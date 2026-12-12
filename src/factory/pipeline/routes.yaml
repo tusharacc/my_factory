@@ -1,0 +1,9 @@
+# Stage routes by task size (design §6.2). Triage always runs first and picks the route.
+#   analyst?       only when triage reports a behaviour change
+#   gate:approval  pauses for requirements approval (sizes listed in pipeline.approval_gate)
+#   review_loop    review → fix → review … (max pipeline.fix_rounds fixes)
+#   verify_loop    verify → fix → verify … (max pipeline.fix_rounds fixes)
+bug:    [implement, review_loop, verify_loop, deliver]
+small:  [analyst?, implement, review_loop, verify_loop, deliver]
+medium: [analyst, gate:approval, spec, implement, review_loop, verify_loop, deliver]
+large:  [analyst, gate:approval, spec, implement, review_loop, verify_loop, deliver]

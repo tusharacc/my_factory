@@ -24,12 +24,16 @@ uv run mypy
 - State lives in `~/.factory` (override with `FACTORY_HOME` / `--home`); tests use the `home` fixture, never the real home.
 - Config models forbid extra keys; errors must name the field path (`ConfigError`).
 - Schema changes: edit `core/models.py`, then add an Alembic revision in `src/factory/migrations/versions/` (`render_as_batch` for SQLite).
-- Never pass the GitHub token into containers; push/PR only from host code (design §9, §14).
+- Never pass the GitHub token into containers; push/PR only from host code (`git/delivery.py`).
+- Never force-push or rewrite task branches: `retry --from` uses `Workspace.restore_to` (ADR-7).
+- Engine uses short DB sessions around each state change; never hold a session during an agent call.
+- Engine tests: `tests/integration/test_engine.py` (real git repos, `FakeBackend` per backend name, `FakeGitHub`, git `insteadOf` via `GIT_CONFIG_GLOBAL`). Prefer adding a scenario there over mocking.
+- Every built-in agent template must render with `StrictUndefined` (see `test_builtin_agents_render_with_full_context`); add new context keys to `Engine._context` defaults.
 - Agents/prompts/routes/schemas are data files, not code.
 - Coverage: ≥ 80% overall, ≥ 90% for new orchestration code.
 - Branches: `feature/m<N>-<name>`; Conventional Commits (`feat(scope): …`).
 
 ## Quirks
-- macOS sets the hidden flag on `.venv/**/*.pth`; Python 3.12.7 then skips them. pytest uses `pythonpath = ["src"]`; `start.sh` runs `chflags nohidden`.
+- macOS sets the hidden flag on `.venv/**/*.pth` (re-applied by `uv run <entrypoint>` and other uv runs); Python 3.12.7 then skips them. pytest uses `pythonpath = ["src"]`; `start.sh` runs `chflags nohidden`; the flag gets re-applied unpredictably, so always run the CLI as `bin/factory` (sets PYTHONPATH=src).
 - The `.gitignore` came from a template: it ignores `public`, `lib/`, `build/`, `secrets/`, `*.db`. Watch for this when adding `dashboard/public` (M4).
 - Host `gemini` CLI is 0.3.3 (old); containers install current CLIs. Host credentials don't work in containers → credential volumes + `factory login` (ADR-3).
