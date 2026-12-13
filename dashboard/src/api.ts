@@ -179,6 +179,15 @@ export interface Stats {
   runtime: string;
 }
 
+export interface UsageHistory {
+  since: string;
+  until: string;
+  backends: { name: string; calls: number; failed: number; fallback: number; seconds: number; avg_seconds: number }[];
+  days: { day: string; calls: Record<string, number> }[];
+  stages: { stage: string; runs: number; succeeded: number; failed: number; avg_seconds: number | null }[];
+  tasks: { by_status: Record<string, number>; by_size: Record<string, number>; total: number };
+}
+
 export interface LogFile {
   name: string;
   text: string;

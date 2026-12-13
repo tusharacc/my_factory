@@ -46,6 +46,8 @@ from factory.core.projects import detect_stack
 from factory.core.tasks import APPROVAL_STAGE, emit
 from factory.git.delivery import DeliveryError, GhCli, GitHubClient, deliver
 from factory.git.repo import GitError, Workspace, create_workspace, github_slug
+from factory.learning import feedback as lessons_store
+from factory.learning import memory as project_memory
 from factory.metering import candidates, near_cap, over_cap
 from factory.pipeline.agents import AgentDef, AgentDefError, load_agent
 from factory.pipeline.artifacts import (
@@ -184,7 +186,7 @@ class Engine:
             task = self._task(s, task_id)
             task.status = TaskStatus.RUNNING
             emit(s, task, "task.running", base=base)
-        ctx = _Ctx(task_id=task_id, cfg=cfg, ws=ws, base=base, executor=executor)
+        ctx = _Ctx(task_id=task_id, cfg=cfg, ws=ws, base=base, executor=executor, stack=stack)
 
         triage: TriageReport | None = None
         if not analysis:
@@ -471,7 +473,7 @@ class Engine:
                 attempt=n,
                 fallback=is_fallback,
             )
-            context = self._context(task, ctx, extra)
+            context = self._context(task, ctx, extra, role=agent.meta.role)
         self._say(
             f"▶ {stage} ({backend_name}{', fallback' if is_fallback else ''}"
             f"{', attempt ' + str(n) if n > 1 else ''})"
@@ -494,6 +496,7 @@ class Engine:
             host_workspace=ctx.ws.path,
             host_out_dir=out_dir,
             sandboxed=ctx.executor.sandboxed,
+            env=_backend_env(ctx.cfg, backend_name, ctx.executor.sandboxed),
             writes_code=agent.meta.writes_code,
             model=model,
             timeout_s=agent.meta.timeout_minutes * 60,
@@ -627,8 +630,10 @@ class Engine:
             )
             assert isinstance(summary, DeliverySummary)
             title, body = summary.pr_title, summary.pr_body
+            notes = summary.memory_notes
         except (StageFailed, _Wait):
             title, body = title_fallback, "\n".join(f"- {h}" for h in history)
+            notes = []
         body += "\n\n" + self._factory_report(ctx)
         with self.db.session() as s:
             link = self._task(s, ctx.task_id).github_link
@@ -655,6 +660,45 @@ class Engine:
             task.current_stage = None
             emit(s, task, "task.done", url=result.url, kind=result.kind)
         self._say(f"✔ delivered: {result.url}")
+        self._learn(ctx, title_fallback, notes)
+
+    def _learn(self, ctx: _Ctx, title: str, notes: list[str]) -> None:
+        """Record lessons and memory notes from a delivered task (design §13).
+
+        Learning is best effort: a full disk or a broken file never fails a delivered task.
+        """
+        cfg = ctx.cfg.learning
+        if not cfg.enabled:
+            return
+        try:
+            with self.db.session() as s:
+                task = self._task(s, ctx.task_id)
+                project_id = task.project_id
+                found = lessons_store.extract(task, ctx.stack)
+            added = lessons_store.append(self.paths.feedback, found)
+            remembered = project_memory.update(
+                self.paths.memory,
+                project_id,
+                task_id=ctx.task_id,
+                title=title,
+                notes=notes,
+                max_chars=cfg.memory_max_chars,
+            )
+            with self.db.session() as s:
+                emit(
+                    s,
+                    self._task(s, ctx.task_id),
+                    "task.learned",
+                    lessons=added,
+                    memory_notes=len(notes) if remembered else 0,
+                )
+            if added or remembered:
+                self._say(
+                    f"  learned: {added} lesson(s)"
+                    + (f", {len(notes)} memory note(s)" if remembered else "")
+                )
+        except (OSError, ValueError) as exc:
+            self._say(f"  ⚠ learning skipped: {exc}")
 
     def _factory_report(self, ctx: _Ctx) -> str:
         with self.db.session() as s:
@@ -717,10 +761,12 @@ class Engine:
         ws, base = create_workspace(*args)
         return ws, base
 
-    def _context(self, task: Task, ctx: _Ctx, extra: dict[str, Any]) -> dict[str, Any]:
+    def _context(
+        self, task: Task, ctx: _Ctx, extra: dict[str, Any], *, role: str = ""
+    ) -> dict[str, Any]:
         answers = [{"q": q.text, "a": q.answer} for q in task.questions if q.answer]
         spec = self._latest_of(task.id, "spec", Spec)
-        memory_file = self.paths.memory / f"{task.project_id}.md"
+        learning = ctx.cfg.learning
         base: dict[str, Any] = {
             "task": {"id": task.id, "title": task.title, "body": task.body, "size": task.size},
             "project": {"name": task.project.name, "path": task.project.path},
@@ -731,7 +777,21 @@ class Engine:
             "base": ctx.base,
             "diff": ctx.ws.diff(ctx.base),
             "diff_stat": ctx.ws.diff_stat(ctx.base),
-            "memory": memory_file.read_text(encoding="utf-8") if memory_file.exists() else "",
+            "memory": (
+                project_memory.read(self.paths.memory, task.project_id) if learning.enabled else ""
+            ),
+            "lessons": (
+                lessons_store.relevant(
+                    self.paths.feedback,
+                    project=task.project_id,
+                    stack=ctx.stack,
+                    role=role,
+                    text=f"{task.title}\n{task.body}",
+                    limit=learning.lessons,
+                )
+                if learning.enabled
+                else []
+            ),
             "fix_findings": [],
             "verify_failures": [],
             "round": 0,
@@ -894,6 +954,14 @@ def _model_name(cfg: FactoryConfig, backend_name: str) -> str | None:
     return None
 
 
+def _backend_env(cfg: FactoryConfig, backend_name: str, sandboxed: bool) -> dict[str, str]:
+    """Inside a container the local backend reaches the host's Ollama at ``ollama_url``."""
+    for key, bc in cfg.backends.items():
+        if key.value == backend_name and bc.ollama_url and sandboxed:
+            return {"OLLAMA_HOST": bc.ollama_url}
+    return {}
+
+
 def _normalize(stage: str, artifact: Artifact) -> Artifact:
     """Stage-specific rules applied before an artifact is accepted."""
     if isinstance(artifact, TriageReport) and not artifact.clear and not artifact.questions:
@@ -910,6 +978,7 @@ class _Ctx:
     ws: Workspace
     base: str
     executor: Executor
+    stack: list[str] = field(default_factory=list)
 
     def project_dir(self, engine: Engine) -> Path:
         with engine.db.session() as s:

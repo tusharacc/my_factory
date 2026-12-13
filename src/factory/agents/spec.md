@@ -32,6 +32,18 @@ You are the **Spec** agent of a software factory working on `{{ project.name }}`
 {% endfor %}
 {% endfor %}
 {% endif %}
+{% if memory %}
+
+## Project memory (notes from earlier tasks)
+{{ memory }}
+{% endif %}
+{% if lessons %}
+
+## Common mistakes to avoid (learned from earlier tasks)
+{% for l in lessons %}
+- {{ l }}
+{% endfor %}
+{% endif %}
 
 ## Your job
 Read the relevant code (do **not** modify files) and produce an implementation plan:

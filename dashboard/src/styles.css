@@ -1727,3 +1727,154 @@ button.gap-uc {
   font-family: var(--sans);
   font-size: var(--t-s);
 }
+
+/* --------------------------------------------------------------------- stats */
+
+.stats-page .page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-control);
+  overflow: hidden;
+  background: var(--sheet);
+}
+.segmented button {
+  font: inherit;
+  font-size: var(--t-s);
+  border: 0;
+  background: none;
+  padding: 0.35rem 0.8rem;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.segmented button + button {
+  border-left: 1px solid var(--rule);
+}
+.segmented button.is-active {
+  background: var(--work-soft);
+  color: var(--ink);
+  font-weight: 700;
+}
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  gap: 0.8rem;
+  margin-bottom: 1.6rem;
+}
+.tile {
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-panel);
+  padding: 0.8rem 1rem;
+  display: flex;
+  flex-direction: column;
+}
+.tile-value {
+  font-size: var(--t-xxl);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+.tile-label {
+  color: var(--ink-3);
+  font-size: var(--t-s);
+}
+.stats-section {
+  margin-bottom: 1.8rem;
+}
+.stats-section h2 {
+  font-size: var(--t-l);
+  margin-bottom: 0.6rem;
+}
+.stats-table .num,
+.stats-table th.num {
+  text-align: right;
+}
+.chart {
+  margin: 0;
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-panel);
+  padding: 0.8rem 1rem 0.6rem;
+}
+.chart-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.4rem;
+}
+.legend {
+  list-style: none;
+  display: flex;
+  gap: 1rem;
+  margin: 0;
+  padding: 0;
+  font-size: var(--t-s);
+}
+.legend li {
+  display: inline-flex;
+  align-items: center;
+}
+.legend-swatch {
+  display: inline-block;
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 2px;
+  margin-right: 0.4rem;
+  vertical-align: -0.05rem;
+}
+.chart-plot {
+  position: relative;
+}
+.chart-plot svg {
+  display: block;
+}
+.chart-grid {
+  stroke: var(--rule-soft);
+  stroke-width: 1;
+}
+.chart-tick {
+  fill: var(--ink-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.chart-plot .is-dim path,
+.chart-plot .is-dim rect {
+  opacity: 0.45;
+}
+.chart-tip {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-control);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.12);
+  padding: 0.4rem 0.6rem;
+  font-size: var(--t-xs);
+  pointer-events: none;
+  min-width: 8rem;
+}
+.chart-tip-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 0.2rem;
+  align-items: center;
+}
+.chart-tip-row .num {
+  font-variant-numeric: tabular-nums;
+}
+.chart-tip-row.is-total {
+  border-top: 1px solid var(--rule-soft);
+  margin-top: 0.2rem;
+  padding-top: 0.2rem;
+  font-weight: 700;
+}

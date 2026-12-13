@@ -36,6 +36,7 @@ class AgentRequest:
     allowed_commands: list[str] = field(default_factory=list)  # e.g. test/lint commands
     images: list[Path] = field(default_factory=list)
     sandboxed: bool = False  # True inside a task container: the container is the sandbox
+    env: dict[str, str] = field(default_factory=dict)  # extra environment for the CLI
     host_workspace: Path | None = None
     host_out_dir: Path | None = None
 

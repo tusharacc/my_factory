@@ -345,3 +345,121 @@ def register_serve(app: typer.Typer) -> None:
         app_.state.stopping = lambda: server.should_exit
         server.run()
         console.print("Factory server stopped.")
+
+
+def register_service(app: typer.Typer) -> None:
+    service_app = typer.Typer(
+        help="Run the factory server in the background (launchd, macOS).", no_args_is_help=True
+    )
+
+    @service_app.command("install")
+    def install_cmd(
+        port: Annotated[
+            int | None, typer.Option("--port", help="Default: server.port (4600).")
+        ] = None,
+        home: HomeOpt = None,
+    ) -> None:
+        """Start the server now and at every login; restart it if it crashes."""
+        from factory import service
+        from factory.server.local import find_server
+
+        paths, cfg = _setup(home)
+        port = port or cfg.server.port
+        before = service.status()
+        if not before.loaded and find_server(paths, port) is not None:
+            err.print(
+                f"{BAD} a factory server is already running on port {port}: stop it (Ctrl-C) "
+                "first, or pass --port"
+            )
+            raise typer.Exit(1)
+        try:
+            target = service.install(paths, port)
+        except service.ServiceError as exc:
+            err.print(f"{BAD} {exc}")
+            raise typer.Exit(1) from exc
+        console.print(f"{OK} background service installed: {target}")
+        console.print(f"  dashboard: http://127.0.0.1:{port}/   logs: {paths.home / 'logs'}")
+        console.print("  stop and remove it with: factory service uninstall")
+
+    @service_app.command("uninstall")
+    def uninstall_cmd() -> None:
+        """Stop the background server and remove it from login."""
+        from factory import service
+
+        try:
+            removed = service.uninstall()
+        except service.ServiceError as exc:
+            err.print(f"{BAD} {exc}")
+            raise typer.Exit(1) from exc
+        console.print(f"{OK} removed" if removed else f"{WARN} the service wasn't installed")
+
+    @service_app.command("status")
+    def status_cmd() -> None:
+        """Is the background server installed and running?"""
+        from factory import service
+
+        try:
+            st = service.status()
+        except service.ServiceError as exc:
+            err.print(f"{BAD} {exc}")
+            raise typer.Exit(1) from exc
+        if not st.installed and not st.loaded:
+            console.print(f"{WARN} not installed (factory service install)")
+            raise typer.Exit(1)
+        state = (
+            f"running (pid {st.pid})"
+            if st.pid
+            else ("loaded, not running" if st.loaded else "installed, not loaded")
+        )
+        console.print(f"{OK if st.pid else WARN} {state} — {st.plist}")
+
+    app.add_typer(service_app, name="service")
+
+
+def register_stats(app: typer.Typer) -> None:
+    @app.command("stats")
+    def stats_cmd(
+        days: Annotated[int, typer.Option("--days", min=1, max=365, help="Window size.")] = 30,
+        home: HomeOpt = None,
+    ) -> None:
+        """Agent calls, failures, fallbacks and stage durations over the last days."""
+        from rich.table import Table
+
+        from factory.metering import history, used_today
+
+        paths, cfg = _setup(home)
+        db = Database(paths.db_file)
+        db.migrate()
+        with db.session() as s:
+            data = history(s, days)
+            today = {
+                b.value: (used_today(s, b.value), bc.daily_cap) for b, bc in cfg.backends.items()
+            }
+        console.print(f"[bold]Factory usage[/bold] {data['since']} → {data['until']}")
+        t = Table("Backend", "Today / cap", "Calls", "Failed", "Fallback", "Avg s")
+        rows = {b["name"]: b for b in data["backends"]}
+        for name, (used, cap) in today.items():
+            b = rows.get(name, {})
+            t.add_row(
+                name,
+                f"{used}/{cap}",
+                str(b.get("calls", 0)),
+                str(b.get("failed", 0)),
+                str(b.get("fallback", 0)),
+                str(b.get("avg_seconds", "-")),
+            )
+        console.print(t)
+        if data["stages"]:
+            st = Table("Stage", "Runs", "Succeeded", "Failed", "Avg s")
+            for row in data["stages"]:
+                st.add_row(
+                    row["stage"],
+                    str(row["runs"]),
+                    str(row["succeeded"]),
+                    str(row["failed"]),
+                    str(row["avg_seconds"] if row["avg_seconds"] is not None else "-"),
+                )
+            console.print(st)
+        tasks = data["tasks"]
+        parts = ", ".join(f"{k} {v}" for k, v in sorted(tasks["by_status"].items()))
+        console.print(f"Tasks: {tasks['total']}" + (f" ({parts})" if parts else ""))

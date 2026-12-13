@@ -64,6 +64,18 @@ Acceptance criteria:
 {% endfor %}
 {% endfor %}
 {% endif %}
+{% if memory %}
+
+## Project memory (notes from earlier tasks)
+{{ memory }}
+{% endif %}
+{% if lessons %}
+
+## Common mistakes to avoid (learned from earlier tasks)
+{% for l in lessons %}
+- {{ l }}
+{% endfor %}
+{% endif %}
 
 ## Rules
 - Make the smallest correct change that follows the project's conventions.

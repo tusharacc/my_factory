@@ -10,7 +10,14 @@ from __future__ import annotations
 
 import json
 
-from factory.backends.base import AgentRequest, Backend, ErrorKind, ExecResult
+from factory.backends.base import (
+    AgentRequest,
+    AgentResponse,
+    Backend,
+    ErrorKind,
+    ExecResult,
+    Executor,
+)
 
 _READ_TOOLS = [
     "Read",
@@ -156,3 +163,54 @@ class GeminiBackend(Backend):
             inner = super().classify(ExecResult(1, text, text, result.seconds))
             return inner if kind is ErrorKind.NONE else kind
         return kind
+
+
+class LocalBackend(Backend):
+    """code-assistant (``ca``) on Ollama, headless (code-assistant issue #13).
+
+    ``ca --pipeline --non-interactive`` runs one task from ``--req-file`` and exits; the final
+    assistant message is written to ``--last-message-file``. Exit code 2 means Ollama is
+    unreachable or the model is missing (a configuration problem: fall back at once).
+    ``OLLAMA_HOST`` comes from ``backends.local.ollama_url`` inside containers (via
+    ``req.env``); on the host, code-assistant's own configuration applies.
+    """
+
+    name = "local"
+    PROMPT_FILE = "ca-prompt.md"
+    LAST_MESSAGE_FILE = "ca-last-message.txt"
+
+    def command(self, req: AgentRequest) -> list[str]:
+        env = [f"{k}={v}" for k, v in sorted(req.env.items())]
+        argv = ["env", *env] if env else []
+        argv += [
+            "ca",
+            "--pipeline",
+            "--non-interactive",
+            "--req-file",
+            str(req.out_dir / self.PROMPT_FILE),
+            "--last-message-file",
+            str(req.out_dir / self.LAST_MESSAGE_FILE),
+        ]
+        if req.model:
+            argv += ["--model", req.model]
+        return argv
+
+    def stdin(self, req: AgentRequest) -> str | None:
+        return None  # the prompt goes in --req-file
+
+    def invoke(self, req: AgentRequest, executor: Executor) -> AgentResponse:
+        assert req.host_out_dir is not None
+        req.host_out_dir.mkdir(parents=True, exist_ok=True)
+        (req.host_out_dir / self.LAST_MESSAGE_FILE).unlink(missing_ok=True)
+        (req.host_out_dir / self.PROMPT_FILE).write_text(req.prompt, encoding="utf-8")
+        return super().invoke(req, executor)
+
+    def final_message(self, result: ExecResult, req: AgentRequest) -> str:
+        assert req.host_out_dir is not None
+        path = req.host_out_dir / self.LAST_MESSAGE_FILE
+        return path.read_text(encoding="utf-8") if path.exists() else result.stdout
+
+    def classify(self, result: ExecResult) -> ErrorKind:
+        if result.exit_code == 2 and not result.timed_out:
+            return ErrorKind.CONFIG  # Ollama unreachable / model missing
+        return super().classify(result)
