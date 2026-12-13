@@ -378,6 +378,7 @@ tag            = factory/<project-id>:<sha256(inputs)[:12]>
 ### 8.4 Network (AC-10.8)
 - `open` (default): bridge network.
 - `restricted`: the container joins an `internal` network with no route out; its only egress is a per-factory **egress proxy** sidecar (tinyproxy) with a domain allow-list (LLM API hosts + package registries + project additions). `HTTPS_PROXY`/`HTTP_PROXY` are set in the container (gemini also gets `--proxy`). It needs verification per CLI → an M5 spike.
+- **As built (M5)**, `containers/network.py`: one internal network `factory-net-<project>` and one proxy `factory-egress-<project>` per project (allow-lists differ per project), image `factory/egress:1` (alpine + tinyproxy, read-only, no capabilities). Allow-list = `DEFAULT_ALLOW` (anthropic.com, claude.ai, openai.com, chatgpt.com, the Gemini API hosts, npm/PyPI/Go/crates/RubyGems/Maven registries) + `network.allow`; each entry also covers its subdomains, and anything that isn't a plain host name is a config error. The proxy is recreated when the allow-list changes (hash label) and removed by `factory cleanup --all`. Task containers get `HTTPS_PROXY`/`HTTP_PROXY` (and lower-case and `npm_config_*` variants) through `docker exec -e`. **Spike result**: allowed hosts are reached, others (and look-alikes such as `evil-anthropic.com`) get a 403 from the proxy, and direct connections can't even resolve DNS. claude and codex answer prompts through the proxy using the HTTPS_PROXY variables alone, so no `--proxy` flag is needed. gemini reaches its API through the proxy, but could not be confirmed end to end because the test API key was refused by Google on every route, open network and host included. Its telemetry host (`play.googleapis.com`) is refused and the CLI carries on.
 
 ### 8.5 Docker availability (AC-10.9)
 A `docker.ping()` check at server start and before each task. If it fails: run `open -a Docker` and wait up to 90 s, otherwise fail the task with an actionable message.
@@ -524,6 +525,16 @@ The visual design is original: a dense, calm, "control room" layout. See §11.3.
 - **PR merged/closed** → cleanup + final comment.
 - Backoff on GitHub rate limits; `last_comment_id` per link keeps it incremental.
 
+### 12.1 As built (M5)
+- `github/client.py` (`GhIssues`, all through the host `gh`; the token never reaches a container) and `github/watcher.py` (`Watcher.poll`, `run_forever`). `factory serve` runs the watcher in a daemon thread (`--no-watch` to skip); `factory poll` does one pass from the CLI.
+- **Watching is opt-in**: `factory watch <project> [--off]`, or the checkbox on the Projects page; it needs a GitHub remote. Migration 0003 resets `watched` (until M5, `factory add` set it without effect).
+- **Progress** is driven by the events table: `GitHubLink.last_event_id` marks the last event commented on, so each needs_input/awaiting_approval/done/failed/cancelled event becomes exactly one comment (with the `<!-- factory:t-… -->` marker). Comments appear on the poll after the event.
+- **Replies** are read only while the task waits, and only after the factory's own question/approval comment (`last_comment_id` is set to that comment), so earlier discussion is never taken as an answer. Only `OWNER`/`MEMBER`/`COLLABORATOR` comments count: anyone else could otherwise steer the agents. At the approval gate, comments other than `/approve` and `/changes <text>` are discussion and are ignored.
+- **Attachments**: Markdown/HTML images on `github.com`/`*.githubusercontent.com` only (https), at most 10 per task, 10 MB each, kept only if the bytes are PNG/JPEG/GIF/WebP. They go to `tasks/<id>/in/attachments/`. Every agent prompt lists them; codex also gets them as `-i`.
+- **Delivery**: a PR from an issue starts with `Closes #N`. Once it's merged or closed, `release_task` removes the container and workspace (logs and history stay), comments, and stops tracking the issue (`closed_at`).
+- **Rate limits** (HTTP 429 or "rate limit") double the interval up to 30 min; other errors are recorded per repo (`/api/watcher`, shown on the Projects page) and the loop keeps going.
+- **Claude Code**: `factory skill install [--project REPO]` writes the `/factory` skill (`src/factory/skill/SKILL.md`, a data file) into `~/.claude/skills/factory/`. It runs `factory submit` (queues the task with `source=claude_code` and starts it on the local server, starting `factory serve` in the background when needed, logs in `~/.factory/logs/server.log`), `status`, `answer`, `approve`, `revise`, `retry`, `cancel`. With a server running, the CLI's `answer`/`approve`/`revise`/`retry` continue the task on the server (`server/local.py`), so only one process ever runs a task.
+
 ---
 
 ## 13. Learning, memory, metering
@@ -569,7 +580,7 @@ The visual design is original: a dense, calm, "control room" layout. See §11.3.
 | **M2** | Containers: images (auto + Dockerfile), toolchain layer, task containers, credential volumes, `factory login`, `factory doctor`, Docker checks, limits | The same M1 task runs fully inside a container; host untouched |
 | **M3** | Living requirements: schema, MD/Mermaid render, both layout engines, excalidraw merge, Analyst stage, approval gate (CLI), `factory analyze` | A medium task produces/updates diagrams; manual layout edits survive regeneration |
 | **M4** | Server + dashboard: FastAPI, SSE, overview/projects/task pages, requirements page with Excalidraw editor + diff + approve | The full flow can be driven from the UI |
-| **M5** | GitHub watcher, comments, answers, attachments, cleanup; `/factory` Claude Code skill; restricted network mode | A labelled issue → draft PR, with Q&A via comments |
+| **M5** ✅ | GitHub watcher, comments, answers, attachments, cleanup; `/factory` Claude Code skill; restricted network mode | A labelled issue → draft PR, with Q&A via comments |
 | **M6** | Learning (feedback, memory), metering caps/fallbacks/stats, `local` backend (+ code-assistant `--non-interactive` patch), launchd agent | Stats page; fallback on cap verified; local backend runs a triage |
 
 Each milestone goes Developer → QA, with its own commits on a feature branch.
@@ -600,7 +611,7 @@ Each milestone goes Developer → QA, with its own commits on a feature branch.
 |---|---|
 | CLI flag drift (fast-moving CLIs) | Pin versions in the toolchain layer; contract tests; `doctor --deep` |
 | Credential refresh race on shared volumes | flock per backend; low concurrency; re-login path in `doctor` |
-| Proxy support per CLI in restricted mode | M5 spike; fall back to `open` mode with a warning |
+| Proxy support per CLI in restricted mode | Resolved (M5): claude and codex work via HTTPS_PROXY; gemini reaches its API through the proxy, but a full prompt is still to confirm with a working key |
 | Layout quality on large use-case sets | Clustering heuristic + manual edits preserved; split diagrams per actor if > 25 UCs |
 | Gemini/Claude subscription limits in headless use | Caps + fallback; surface `RATE_LIMIT` clearly |
 | code-assistant headless patch | Small, isolated change in that repo (M6), behind a flag |

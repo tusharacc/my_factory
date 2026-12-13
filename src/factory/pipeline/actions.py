@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import shutil
+
+from factory.containers.docker import Docker, DockerError
+from factory.containers.runtime import container_name
 from factory.core.db import Database
 from factory.core.paths import FactoryPaths
 from factory.core.tasks import get_task, prepare_retry
@@ -26,3 +30,15 @@ def retry_task(
             reset_sha, f"factory: restore tree before {from_stage} (retry)"
         )
     return task_id, restored
+
+
+def release_task(paths: FactoryPaths, task_id: str, docker: Docker | None) -> None:
+    """Free what a finished task holds: its task container and workspace clone. Logs,
+    artifacts and history (``tasks/<id>``, the database) are kept."""
+    if docker is not None:
+        try:
+            if docker.running():
+                docker.remove(container_name(task_id))
+        except DockerError:
+            pass  # cleanup is best effort; `factory cleanup` catches leftovers
+    shutil.rmtree(paths.workspaces / task_id, ignore_errors=True)

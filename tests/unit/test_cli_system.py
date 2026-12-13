@@ -21,6 +21,7 @@ class StubDocker:
         self._running = running
         self.containers = containers or []
         self.removed: list[str] = []
+        self.egress: list[str] = []
         self.binary = "docker"
 
     def running(self) -> bool:
@@ -31,7 +32,7 @@ class StubDocker:
             raise DockerError("Docker is not running")
 
     def list_containers(self, label: str) -> list[str]:
-        return self.containers
+        return self.egress if label == "factory.egress" else self.containers
 
     def remove(self, name: str) -> None:
         self.removed.append(name)
@@ -194,5 +195,6 @@ def test_cleanup_removes_only_finished_or_unknown(
     assert result.exit_code == 0, result.output
     assert stub.removed == [f"factory-{ids[1]}", "factory-t-orphan"]
     stub.removed.clear()
+    stub.egress = ["factory-egress-p1"]
     assert runner.invoke(app, ["cleanup", "--all", "--workspaces"]).exit_code == 0
-    assert len(stub.removed) == 3
+    assert len(stub.removed) == 4 and stub.removed[-1] == "factory-egress-p1"

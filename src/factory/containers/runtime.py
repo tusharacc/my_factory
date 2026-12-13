@@ -17,6 +17,7 @@ from typing import Protocol
 from factory.backends.base import ExecResult, Executor, HostExecutor
 from factory.containers.docker import Docker, DockerError
 from factory.containers.images import AGENT_UID, CACHE_DIR, CRED_DIRS, ImageBuilder
+from factory.containers.network import Egress, network_name
 from factory.core.config import FactoryConfig
 from factory.core.paths import FactoryPaths
 
@@ -149,6 +150,8 @@ class ContainerRuntime:
         name = container_name(env.task_id)
         mounts = {env.workspace: WORKSPACE, env.task_dir: FACTORY_DIR}
         exec_env = self._credentials_env(env.cfg)
+        if env.cfg.network.mode == "restricted":
+            exec_env.update(Egress(self.paths, self.docker).ensure(env.project_id, env.cfg))
         state = self.docker.container_state(name)
         if state is None:
             image = ImageBuilder(self.docker, self.paths.home / "images").project_image(
@@ -194,6 +197,9 @@ class ContainerRuntime:
         for backend, path in CRED_DIRS.items():
             args += ["-v", f"{cred_volume(backend)}:{path}"]
         args += ["-v", f"{cache_volume(env.project_id)}:{CACHE_DIR}"]
+        if env.cfg.network.mode == "restricted":
+            # no route out except the project's egress proxy (containers/network.py)
+            args += ["--network", network_name(env.project_id)]
         return [*args, image, "sleep", "infinity"]
 
     def _credentials_env(self, cfg: FactoryConfig) -> dict[str, str]:

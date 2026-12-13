@@ -7,18 +7,13 @@ A local, multi-LLM software factory: tasks for any repo run through role-based a
 - Milestones M0–M6 are in DESIGN §16; the README roadmap marks progress.
 
 ## Tech stack
-- Python 3.12, **uv** (not poetry: not installed), hatchling build, console script `factory`
-- Typer + Rich CLI · Pydantic v2 · SQLAlchemy 2 + Alembic on SQLite (WAL, FK on) · ruamel.yaml
+- **uv** (not poetry: not installed); SQLite runs with WAL and foreign keys on
 - Docker via the `docker` CLI (ADR-10), not the SDK
 - Server: FastAPI + SSE on 127.0.0.1:**4600** (`factory serve`); dashboard in `dashboard/` (React 19 + Vite + TypeScript + `@excalidraw/excalidraw`, plain CSS) builds into `src/factory/server/static/` (gitignored, hatch artifact)
-- Tests: pytest (+cov), ruff, mypy `--strict`
 
 ## Commands
 ```bash
 ./start.sh                 # install, init ~/.factory, ruff + mypy + pytest, help
-uv run pytest --cov        # tests
-uv run ruff check src tests && uv run ruff format src tests
-uv run mypy
 ```
 
 ## Conventions
@@ -39,6 +34,8 @@ uv run mypy
 - Coverage: ≥ 80% overall, ≥ 90% for new orchestration code.
 - Branches: `feature/m<N>-<name>`; Conventional Commits (`feat(scope): …`).
 
+- GitHub (M5): watcher scenarios in `tests/integration/test_watcher.py` (`FakeIssues`, server `Harness`; poll twice so progress comments appear). `GhIssues` is tested by replacing `subprocess.run`. Watching is opt-in (`set_watched`). Never run the watcher against a real repo without the user's go-ahead: it comments as the user.
+- Restricted network: `containers/network.py`; tested with the fake docker binary; live checks use the toolchain image (no curl: use node).
 - Server tests: `tests/integration/test_server.py` (TestClient + `TaskRunner` with a fake-backend engine factory; `runner.wait_idle()`). Dashboard: `cd dashboard && npm run build` (type-checks). Screenshots without the Chrome extension: headless Chrome via DevTools (`--virtual-time-budget` hangs on the open SSE stream).
 - Task actions shared by CLI and server live in `pipeline/actions.py` / `core/tasks.py`, not in the CLI.
 

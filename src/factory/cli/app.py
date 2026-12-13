@@ -144,6 +144,7 @@ def db_status(home: HomeOpt = None) -> None:
 work.register_commands(app)
 system.register_commands(app)
 system.register_serve(app)
+system.register_skill(app)
 app.add_typer(req_app, name="requirements")
 
 

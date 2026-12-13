@@ -522,9 +522,13 @@ a.board-row:hover {
 }
 .board-sub {
   display: flex;
-  gap: 0.6rem;
+  flex-wrap: wrap;
+  gap: 0.1rem 0.6rem;
   font-size: var(--t-xs);
   color: var(--ink-3);
+}
+.board-sub > * {
+  white-space: nowrap;
 }
 .board-status {
   display: flex;
@@ -1142,6 +1146,32 @@ a.board-row:hover {
   gap: 0.3rem 1rem;
   font-size: var(--t-s);
   color: var(--ink-2);
+}
+.watch {
+  margin-top: 0.5rem;
+  font-size: var(--t-s);
+}
+.watch label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  cursor: pointer;
+}
+.watch input {
+  accent-color: var(--ink);
+  width: 1rem;
+  height: 1rem;
+}
+.watch p {
+  margin: 0.2rem 0 0 1.45rem;
+}
+.watcher-line {
+  margin: 0.25rem 0 0;
+  font-size: var(--t-s);
+  color: var(--ink-2);
+}
+.watcher-line.is-fault {
+  color: var(--fault);
 }
 .image-state.is-ok {
   color: var(--ok);
