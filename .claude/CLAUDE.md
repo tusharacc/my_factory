@@ -7,18 +7,13 @@ A local, multi-LLM software factory: tasks for any repo run through role-based a
 - Milestones M0–M6 are in DESIGN §16; the README roadmap marks progress.
 
 ## Tech stack
-- Python 3.12, **uv** (not poetry: not installed), hatchling build, console script `factory`
-- Typer + Rich CLI · Pydantic v2 · SQLAlchemy 2 + Alembic on SQLite (WAL, FK on) · ruamel.yaml
+- **uv** (not poetry: not installed); SQLite runs with WAL and foreign keys on
 - Docker via the `docker` CLI (ADR-10), not the SDK
 - Server: FastAPI + SSE on 127.0.0.1:**4600** (`factory serve`); dashboard in `dashboard/` (React 19 + Vite + TypeScript + `@excalidraw/excalidraw`, plain CSS) builds into `src/factory/server/static/` (gitignored, hatch artifact)
-- Tests: pytest (+cov), ruff, mypy `--strict`
 
 ## Commands
 ```bash
 ./start.sh                 # install, init ~/.factory, ruff + mypy + pytest, help
-uv run pytest --cov        # tests
-uv run ruff check src tests && uv run ruff format src tests
-uv run mypy
 ```
 
 ## Conventions

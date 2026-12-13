@@ -20,7 +20,7 @@
 - Containers make it safe to let agents run commands unattended.
 
 ### Relationship to code-assistant
-`~/Documents/Projects/AI/code-assistant` is a coding *agent* (its own LLM tool loop on Ollama). My Factory is an *orchestrator* one layer above it. code-assistant is plugged in as a backend (`llm: local`), and its ideas carry over: the persona pipeline, mistake→correction feedback learning, per-project memory, and the benchmark harness.
+`~/Projects/code-assistant` is a coding *agent* (its own LLM tool loop on Ollama). My Factory is an *orchestrator* one layer above it. code-assistant is plugged in as a backend (`llm: local`), and its ideas carry over: the persona pipeline, mistake→correction feedback learning, per-project memory, and the benchmark harness.
 
 ---
 
