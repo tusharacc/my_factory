@@ -1,5 +1,5 @@
 """Project and task commands: add, remove, projects, run, list, status, answer, retry, cancel,
-logs (M1); approve, revise, analyze (M3)."""
+logs (M1); approve, revise, analyze (M3); watch, poll, submit (M5)."""
 
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from factory.core.config import TaskSize
+from factory.core.config import ConfigError, TaskSize, load_config
 from factory.core.db import Database
-from factory.core.models import Task, TaskStatus
+from factory.core.models import Task, TaskSource, TaskStatus
 from factory.core.paths import FactoryPaths
 from factory.core.projects import (
     ProjectError,
@@ -20,6 +20,7 @@ from factory.core.projects import (
     get_project,
     list_projects,
     register,
+    set_watched,
     unregister,
 )
 from factory.core.tasks import (
@@ -37,6 +38,7 @@ from factory.pipeline.actions import retry_task
 from factory.pipeline.artifacts import AnalystReport
 from factory.pipeline.engine import DELIVERY_FILE, Engine, EngineBusy, gap_lines
 from factory.requirements.docs import analysis_text
+from factory.server.local import LocalServer, ServerError, find_server, start_server
 
 console = Console()
 err = Console(stderr=True)
@@ -85,6 +87,28 @@ def _execute(paths: FactoryPaths, db: Database, task_id: str) -> None:
     except KeyboardInterrupt:
         raise _fail(f"interrupted — resume with: factory retry {task_id}", 130) from None
     _after_run(paths, db, task_id, status)
+
+
+def _server(paths: FactoryPaths) -> LocalServer | None:
+    try:
+        port = load_config(paths).server.port
+    except ConfigError:
+        return None
+    return find_server(paths, port)
+
+
+def _resume(paths: FactoryPaths, db: Database, task_id: str) -> None:
+    """Continue a task: on the running factory server if there is one (it keeps running in the
+    background and shows on the dashboard), else here in the terminal."""
+    server = _server(paths)
+    if server is None:
+        _execute(paths, db, task_id)
+        return
+    try:
+        server.call("POST", f"/api/tasks/{task_id}/start")
+    except ServerError as exc:
+        raise _fail(str(exc)) from exc
+    console.print(f"  continuing on the factory server: {server.task_url(task_id)}")
 
 
 def _gaps(task: Task) -> list[str]:
@@ -211,6 +235,98 @@ def register_commands(app: typer.Typer) -> None:
                 t.add_row(p.id, p.name, "yes" if p.watched else "no", p.remote or "—", p.path)
             console.print(t)
 
+    @app.command("watch")
+    def watch_cmd(
+        project: Annotated[
+            str | None, typer.Argument(help="Project id/name/path (default: this repo).")
+        ] = None,
+        off: Annotated[bool, typer.Option("--off", help="Stop watching.")] = False,
+        home: HomeOpt = None,
+    ) -> None:
+        """Watch a project's GitHub issues: each open issue labelled `factory` becomes a task,
+        and the factory talks to you in the issue's comments (runs inside `factory serve`)."""
+        paths, db = _db(home)
+        try:
+            with db.session() as s:
+                p = _resolve_project(s, project)
+                set_watched(s, p.id, not off)
+                name, remote = p.name, p.remote
+        except ProjectError as exc:
+            raise _fail(str(exc)) from exc
+        if off:
+            console.print(f"[green]✓[/green] stopped watching {name}")
+            return
+        label = load_config(paths).github.label
+        console.print(
+            f"[green]✓[/green] watching {name} ({remote}): open issues labelled "
+            f"[bold]{label}[/bold] become tasks."
+        )
+        if _server(paths) is None:
+            console.print("  The watcher runs in the factory server: start it with factory serve")
+
+    @app.command("poll")
+    def poll_cmd(
+        no_start: Annotated[
+            bool, typer.Option("--no-start", help="Only queue new tasks and post comments.")
+        ] = False,
+        home: HomeOpt = None,
+    ) -> None:
+        """Check watched projects' GitHub issues once (the server does this every few minutes)."""
+        from factory.github.client import GhIssues, GitHubError
+        from factory.github.watcher import Watcher
+
+        paths, db = _db(home)
+        server = _server(paths)
+        watcher = Watcher(
+            db,
+            paths,
+            GhIssues(),
+            label=load_config(paths).github.label,
+            dashboard_url=server.url if server else None,
+            log=lambda m: console.print(f"  {m}", highlight=False),
+        )
+        try:
+            result = watcher.poll()
+        except GitHubError as exc:
+            raise _fail(str(exc)) from exc
+        console.print(
+            f"[green]✓[/green] {len(result.created)} new task(s), {result.commented} comment(s)"
+            + (f", {len(result.errors)} error(s)" if result.errors else "")
+        )
+        for task_id in [] if no_start else list(dict.fromkeys(result.queued)):
+            _resume(paths, db, task_id)
+
+    @app.command("submit")
+    def submit_cmd(
+        text: Annotated[str, typer.Argument(help="What the factory should do.")],
+        project: Annotated[
+            str | None, typer.Option("--project", "-p", help="Project id/name/path.")
+        ] = None,
+        size: Annotated[TaskSize | None, typer.Option("--size", help="Skip size triage.")] = None,
+        home: HomeOpt = None,
+    ) -> None:
+        """Queue a task and run it in the background on the factory server (started if needed);
+        prints the task id and its dashboard link. Used by the Claude Code /factory skill."""
+        paths, db = _db(home)
+        try:
+            with db.session() as s:
+                proj = _resolve_project(s, project)
+                task = create_task(s, proj, text, size=size, source=TaskSource.CLAUDE_CODE)
+                task_id, title, name = task.id, task.title, proj.name
+        except (ProjectError, TaskError) as exc:
+            raise _fail(str(exc)) from exc
+        server = _server(paths)
+        try:
+            if server is None:
+                console.print("  starting the factory server in the background…")
+                server = start_server(paths, load_config(paths).server.port)
+            server.call("POST", f"/api/tasks/{task_id}/start")
+        except ServerError as exc:
+            raise _fail(f"{task_id} is queued but not started: {exc}") from exc
+        console.print(f"[bold]{task_id}[/bold] submitted for {name}: {title}")
+        console.print(f"  follow it: {server.task_url(task_id)}")
+        console.print(f"  status: factory status {task_id}")
+
     @app.command("run")
     def run_cmd(
         text: Annotated[str | None, typer.Argument(help="What the factory should do.")] = None,
@@ -261,7 +377,7 @@ def register_commands(app: typer.Typer) -> None:
         except TaskError as exc:
             raise _fail(str(exc)) from exc
         if not no_resume:
-            _execute(paths, db, task_id)
+            _resume(paths, db, task_id)
 
     @app.command("revise")
     def revise_cmd(
@@ -281,7 +397,7 @@ def register_commands(app: typer.Typer) -> None:
         except TaskError as exc:
             raise _fail(str(exc)) from exc
         if not no_resume:
-            _execute(paths, db, task_id)
+            _resume(paths, db, task_id)
 
     @app.command("analyze")
     def analyze_cmd(
@@ -413,7 +529,7 @@ def register_commands(app: typer.Typer) -> None:
         except TaskError as exc:
             raise _fail(str(exc)) from exc
         if status == TaskStatus.QUEUED and not no_resume:
-            _execute(paths, db, task_id)
+            _resume(paths, db, task_id)
 
     @app.command("retry")
     def retry_cmd(
@@ -433,7 +549,7 @@ def register_commands(app: typer.Typer) -> None:
             console.print(
                 f"  workspace restored (new commit {restored[:8]}; history is never rewritten)"
             )
-        _execute(paths, db, task_id)
+        _resume(paths, db, task_id)
 
     @app.command("cancel")
     def cancel_cmd(task_id: str, home: HomeOpt = None) -> None:

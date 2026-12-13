@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import IntegrityError
@@ -44,12 +46,12 @@ def add_task(db: Database, task_id: str = "t-20261212-0001") -> None:
 def test_migration_creates_schema(db: Database) -> None:
     tables = set(inspect(db.engine).get_table_names())
     assert tables >= EXPECTED_TABLES
-    assert current_revision(db.engine) == head_revision(db.engine) == "0002"
+    assert current_revision(db.engine) == head_revision(db.engine) == "0003"
 
 
 def test_migrate_is_idempotent(db: Database) -> None:
     db.migrate()
-    assert current_revision(db.engine) == "0002"
+    assert current_revision(db.engine) == "0003"
 
 
 def test_wal_and_foreign_keys_enabled(db: Database) -> None:
@@ -107,3 +109,23 @@ def test_session_rolls_back_on_error(db: Database) -> None:
         raise RuntimeError("boom")
     with db.session() as s:
         assert s.scalars(select(Project)).all() == []
+
+
+def test_upgrade_from_0002_keeps_links(tmp_path: Path) -> None:
+    """Existing ~/.factory databases (M4) upgrade in place."""
+    from factory.core.db import upgrade
+
+    db = Database(tmp_path / "old.db")
+    upgrade(db.engine, "0002")
+    with db.engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO projects (id, name, path, watched, stack, created_at) "
+                "VALUES ('p1', 'demo', '/tmp/demo', 1, '{}', '2026-12-12 00:00:00')"
+            )
+        )
+    db.migrate()
+    cols = {c["name"] for c in inspect(db.engine).get_columns("github_links")}
+    assert {"last_event_id", "closed_at"} <= cols
+    with db.engine.connect() as conn:
+        assert conn.execute(text("SELECT name FROM projects")).scalar() == "demo"

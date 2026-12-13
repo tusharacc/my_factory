@@ -477,7 +477,12 @@ class Engine:
             f"{', attempt ' + str(n) if n > 1 else ''})"
         )
         agent_out = ctx.executor.agent_path(out_dir)
-        prompt = agent.render(**context) + _output_rules(model_cls, agent_out, correction)
+        attached = self._attachments(ctx.task_id)
+        prompt = (
+            agent.render(**context)
+            + _attachment_note([ctx.executor.agent_path(f) for f in attached])
+            + _output_rules(model_cls, agent_out, correction)
+        )
         (in_dir / f"prompt-{n}.md").write_text(prompt, encoding="utf-8")
         (in_dir / "schema.json").write_text(schema_json(model_cls), encoding="utf-8")
         req = AgentRequest(
@@ -492,6 +497,7 @@ class Engine:
             writes_code=agent.meta.writes_code,
             model=model,
             timeout_s=agent.meta.timeout_minutes * 60,
+            images=[ctx.executor.agent_path(f) for f in attached if f.suffix.lower() in IMAGES],
             allowed_commands=[
                 c
                 for c in (ctx.cfg.commands.test, ctx.cfg.commands.lint, ctx.cfg.commands.setup)
@@ -527,7 +533,7 @@ class Engine:
             self._finish_run(run_id, StageStatus.FAILED, error=f"{resp.error}: {detail[:300]}")
             if agent.meta.writes_code:
                 ctx.ws.reset_to(head_before)
-            return resp.error, f"{resp.error.value} ({detail[0][:200]})"
+            return resp.error, f"{resp.error.value} ({detail[:200]})"
         try:
             artifact = parse_artifact(model_cls, resp.final_message)
         except ArtifactError as exc:
@@ -624,6 +630,10 @@ class Engine:
         except (StageFailed, _Wait):
             title, body = title_fallback, "\n".join(f"- {h}" for h in history)
         body += "\n\n" + self._factory_report(ctx)
+        with self.db.session() as s:
+            link = self._task(s, ctx.task_id).github_link
+            if link is not None and link.repo == github_slug(remote):
+                body = f"Closes #{link.issue_number}\n\n{body}"  # GitHub links and closes it
         # kept for every delivery: a local-only repo has no PR to hold the description
         (self.paths.tasks / ctx.task_id / DELIVERY_FILE).write_text(
             f"# {title}\n\n{body}\n", encoding="utf-8"
@@ -817,6 +827,11 @@ class Engine:
             run.artifact_path = str(artifact) if artifact else run.artifact_path
             emit(s, run.task, f"stage.{status.value}", stage=run.stage, error=error)
 
+    def _attachments(self, task_id: str) -> list[Path]:
+        """Files attached to the task (GitHub issue images, …): ``tasks/<id>/in/attachments``."""
+        folder = self.paths.tasks / task_id / "in" / ATTACHMENTS
+        return sorted(f for f in folder.iterdir() if f.is_file()) if folder.is_dir() else []
+
     def _dirs(self, task_id: str, stage: str) -> tuple[Path, Path, Path]:
         root = self.paths.tasks / task_id
         dirs = (root / "in" / stage, root / "out" / stage, root / "logs")
@@ -972,6 +987,20 @@ def _history(task: Task) -> list[str]:
                 else f"{r.stage} ({r.backend})"
             )
     return out
+
+
+ATTACHMENTS = "attachments"
+IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+
+
+def _attachment_note(files: list[Path]) -> str:
+    if not files:
+        return ""
+    lines = "\n".join(f"- `{f}`" for f in files)
+    return (
+        "\n\n## Attachments\nThe developer attached these files (screenshots, mock-ups, logs). "
+        f"Open and use them:\n{lines}\n"
+    )
 
 
 def _output_rules(model: type[Artifact], out_dir: Path, correction: str | None) -> str:

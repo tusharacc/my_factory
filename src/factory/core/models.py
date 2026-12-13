@@ -170,5 +170,9 @@ class GitHubLink(Base):
     repo: Mapped[str]
     issue_number: Mapped[int]
     last_comment_id: Mapped[int | None]
+    # the watcher comments on the issue for each new event after this one (AC-3.3)
+    last_event_id: Mapped[int | None]
+    # set once the PR was merged/closed and the workspace + container were removed
+    closed_at: Mapped[datetime | None]
 
     task: Mapped[Task] = relationship(back_populates="github_link")

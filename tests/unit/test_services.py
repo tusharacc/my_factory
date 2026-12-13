@@ -43,7 +43,7 @@ class TestProjects:
         (gh_repo / "package.json").write_text("{}")
         with db.session() as s:
             p, created = register(s, gh_repo / ".")
-            assert created and p.name == "app" and p.watched
+            assert created and p.name == "app" and not p.watched  # watching is opt-in
             assert p.remote == "https://github.com/o/r.git"
             assert p.default_branch == "main"
             assert p.stack == {"languages": ["node"]}

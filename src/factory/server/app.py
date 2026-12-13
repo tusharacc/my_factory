@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from importlib.resources import files
@@ -36,7 +37,14 @@ from factory.core.config import ConfigError, FactoryConfig, TaskSize, load_confi
 from factory.core.db import Database
 from factory.core.models import Event, Project, StageRun, Task, TaskSource, TaskStatus
 from factory.core.paths import FactoryPaths
-from factory.core.projects import ProjectError, get_project, list_projects, register, unregister
+from factory.core.projects import (
+    ProjectError,
+    get_project,
+    list_projects,
+    register,
+    set_watched,
+    unregister,
+)
 from factory.core.tasks import (
     TaskError,
     answer,
@@ -49,7 +57,8 @@ from factory.core.tasks import (
     request_changes,
 )
 from factory.git.delivery import GhCli, GitHubClient
-from factory.git.repo import GitError, Workspace
+from factory.git.repo import GitError, Workspace, github_slug
+from factory.github.watcher import Watcher
 from factory.metering import used_today
 from factory.pipeline.actions import retry_task
 from factory.pipeline.engine import DELIVERY_FILE
@@ -108,6 +117,10 @@ class RetryBody(BaseModel):
     from_stage: str | None = None
 
 
+class WatchBody(BaseModel):
+    on: bool
+
+
 # ------------------------------------------------------------------ views
 
 
@@ -123,6 +136,7 @@ def project_view(p: Project, *, with_tasks: bool = False) -> dict[str, Any]:
         "remote": p.remote,
         "default_branch": p.default_branch,
         "watched": p.watched,
+        "github": github_slug(p.remote),
         "stack": p.stack.get("languages", []),
     }
     if with_tasks:
@@ -143,6 +157,16 @@ def task_summary(t: Task) -> dict[str, Any]:
         "current_stage": t.current_stage,
         "branch": t.branch,
         "pr_url": t.pr_url,
+        "source": t.source,
+        "issue": (
+            {
+                "repo": t.github_link.repo,
+                "number": t.github_link.issue_number,
+                "url": f"https://github.com/{t.github_link.repo}/issues/{t.github_link.issue_number}",
+            }
+            if t.github_link
+            else None
+        ),
         "route": t.route,
         "created_at": _iso(t.created_at),
         "updated_at": _iso(t.updated_at),
@@ -226,7 +250,9 @@ def create_app(
     github: GitHubClient | None = None,
     poll_s: float = 0.7,
     docker: Docker | None = None,
+    watcher: Watcher | None = None,
 ) -> FastAPI:
+    """``watcher``: poll GitHub issues in a background thread while the server runs (M5)."""
     paths.ensure()
     db = db or Database(paths.db_file)
     db.migrate()
@@ -236,9 +262,20 @@ def create_app(
     docker = docker or Docker()
     token = ensure_token(paths)
 
+    stop_watching = threading.Event()
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if watcher is not None:
+            watcher.on_queued = runner.submit
+            threading.Thread(
+                target=watcher.run_forever,
+                args=(stop_watching, cfg.github.poll_seconds),
+                name="github-watcher",
+                daemon=True,
+            ).start()
         yield
+        stop_watching.set()
         runner.shutdown()
 
     app = FastAPI(
@@ -327,6 +364,26 @@ def create_app(
         except ProjectError as exc:
             raise HTTPException(404, str(exc)) from exc
         return {"id": p.id, "kept": bool(p.tasks)}
+
+    @app.post("/api/projects/{ref}/watch")
+    def watch_project(ref: str, body: WatchBody, s: Any = S) -> dict[str, Any]:
+        """Turn the GitHub issue watcher on/off for a project (AC-3.1)."""
+        _project(s, ref)
+        try:
+            p = set_watched(s, ref, body.on)
+        except ProjectError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return project_view(p)
+
+    @app.get("/api/watcher")
+    def watcher_status() -> dict[str, Any]:
+        return {
+            "running": watcher is not None,
+            "label": cfg.github.label,
+            "poll_seconds": cfg.github.poll_seconds,
+            "last_poll": watcher.last_poll if watcher else None,
+            "last_error": watcher.last_error if watcher else None,
+        }
 
     @app.get("/api/projects/{ref}/image")
     def project_image(ref: str, s: Any = S) -> dict[str, Any]:

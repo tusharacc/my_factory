@@ -257,9 +257,13 @@ def register_serve(app: typer.Typer) -> None:
             int | None, typer.Option("--port", help="Default: server.port (4600).")
         ] = None,
         open_browser: Annotated[bool, typer.Option("--open", help="Open the dashboard.")] = False,
+        no_watch: Annotated[
+            bool, typer.Option("--no-watch", help="Don't poll GitHub issues of watched projects.")
+        ] = False,
         home: HomeOpt = None,
     ) -> None:
-        """Run the factory server: API + live dashboard on http://127.0.0.1:<port>."""
+        """Run the factory server: API + live dashboard on http://127.0.0.1:<port>, and the
+        GitHub issue watcher for watched projects (`factory watch`)."""
         import threading
         import webbrowser
 
@@ -269,8 +273,23 @@ def register_serve(app: typer.Typer) -> None:
 
         paths, cfg = _setup(home)
         port = port or cfg.server.port
-        app_ = create_app(paths)
         url = f"http://127.0.0.1:{port}/"
+        watcher = None
+        if not no_watch:
+            from factory.core.db import Database
+            from factory.github.client import GhIssues
+            from factory.github.watcher import Watcher
+
+            watcher = Watcher(
+                Database(paths.db_file),
+                paths,
+                GhIssues(),
+                label=cfg.github.label,
+                dashboard_url=url,
+                docker=Docker() if cfg.runtime.mode == "container" else None,
+                log=lambda m: console.print(m, highlight=False),
+            )
+        app_ = create_app(paths, watcher=watcher)
         console.print(f"Factory dashboard: [bold]{url}[/bold]  (Ctrl-C to stop)")
         if not (static_dir() / "index.html").exists():
             console.print(f"{WARN} dashboard not built: run ./start.sh (needs Node 20)")

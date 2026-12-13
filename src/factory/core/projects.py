@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from factory.core.ids import slugify
 from factory.core.models import Project
-from factory.git.repo import GitError, default_branch, git, remote_url, toplevel
+from factory.git.repo import GitError, default_branch, git, github_slug, remote_url, toplevel
 
 _STACK_MARKERS = {
     "node": ("package.json",),
@@ -86,10 +86,11 @@ def get_project(session: Session, ref: str) -> Project:
     raise ProjectError(f"unknown project {ref!r} (see `factory projects`)")
 
 
-def register(session: Session, path: Path, *, watched: bool = True) -> tuple[Project, bool]:
+def register(session: Session, path: Path, *, watched: bool = False) -> tuple[Project, bool]:
     """Register the repo containing ``path``. Returns (project, created).
 
-    Re-registering refreshes remote/branch/stack and can turn watching on.
+    Re-registering refreshes remote/branch/stack and can turn watching on. Watching GitHub
+    issues is opt-in (``factory watch``): the watcher comments on the repo's issues.
     """
     try:
         repo = toplevel(path.expanduser().resolve())
@@ -130,3 +131,15 @@ def unregister(session: Session, ref: str) -> Project:
 
 def list_projects(session: Session) -> list[Project]:
     return list(session.scalars(select(Project).order_by(Project.name)))
+
+
+def set_watched(session: Session, ref: str, on: bool) -> Project:
+    """Turn the GitHub issue watcher on/off for a project (AC-3.1). Needs a GitHub remote."""
+    project = get_project(session, ref)
+    if on and not github_slug(project.remote):
+        raise ProjectError(
+            f"{project.name} has no GitHub remote ({project.remote or 'none'}); "
+            "only GitHub repos can be watched"
+        )
+    project.watched = on
+    return project
