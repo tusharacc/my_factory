@@ -133,3 +133,57 @@ def test_a_running_task_is_not_started_twice(
         runner.wait_idle(5)
     finally:
         runner.shutdown()
+
+
+def test_shutdown_does_not_wait_and_marks_running_tasks_failed(
+    home: FactoryPaths, db: Database, gh_repo: Path
+) -> None:
+    task_id = _task(db, gh_repo)
+    started = threading.Event()
+
+    def behaviour(tid: str) -> None:
+        with db.session() as s:
+            s.get(Task, tid).status = TaskStatus.RUNNING  # type: ignore[union-attr]
+        started.set()
+        time.sleep(30)  # a long agent call
+
+    runner = TaskRunner(db, home, engine_factory=lambda d, p, on: _Engine(behaviour))  # type: ignore[arg-type,return-value]
+    runner.submit(task_id)
+    assert started.wait(5)
+    worker = next(t for t in threading.enumerate() if t.name == f"task-{task_id}")
+    assert worker.daemon, "a running task must not keep the server process alive"
+    t0 = time.monotonic()
+    runner.shutdown()
+    assert time.monotonic() - t0 < 2
+    with db.session() as s:
+        assert s.get(Task, task_id).status == TaskStatus.FAILED  # type: ignore[union-attr]
+    failed = [e for e in _events(db, task_id) if e.type == "task.failed"]
+    assert "retry to continue" in failed[-1].payload["error"]
+    assert runner.submit(_task(db, gh_repo)) is False  # nothing new starts while stopping
+
+
+def test_tasks_beyond_the_limit_wait_for_a_slot(
+    home: FactoryPaths, db: Database, gh_repo: Path
+) -> None:
+    ids = [_task(db, gh_repo) for _ in range(3)]
+    running = 0
+    peak = 0
+    lock = threading.Lock()
+
+    def behaviour(tid: str) -> None:
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+        time.sleep(0.2)
+        with lock:
+            running -= 1
+
+    runner = TaskRunner(db, home, max_workers=2, engine_factory=lambda d, p, on: _Engine(behaviour))  # type: ignore[arg-type,return-value]
+    try:
+        for tid in ids:
+            assert runner.submit(tid)
+        runner.wait_idle(5)
+        assert peak == 2 and runner.active() == []
+    finally:
+        runner.shutdown()

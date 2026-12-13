@@ -425,6 +425,11 @@ def test_credential_status_sources(
     assert not st.ok and "factory login gemini" in st.source
     monkeypatch.setenv("GEMINI_API_KEY", "k")
     assert creds.status("gemini", docker=d, image="img", paths=home, cfg=cfg).ok
+    monkeypatch.delenv("GEMINI_API_KEY")
+    creds.save_gemini_key(home, "AIza-stored")
+    st = creds.status("gemini", docker=d, image="img", paths=home, cfg=cfg)
+    assert st.ok and "factory login gemini" in st.source
+
     creds.save_claude_token(home, "t")
     assert "secrets" in creds.status("claude", docker=d, image="img", paths=home, cfg=cfg).source
     fake_docker.rule("volume inspect", 0)
@@ -497,3 +502,25 @@ def test_deep_check_runs_backend_in_throwaway_container(fake_docker: FakeDocker)
         "gemini", docker=fake_docker.docker, image="img", env={}, model=None
     )
     assert not ok and detail.startswith("auth")
+
+
+def test_credentials_env_prefers_the_environment(
+    home: FactoryPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factory.containers.runtime import credentials_env
+
+    for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(k, raising=False)
+    cfg = FactoryConfig()
+    assert credentials_env(home, cfg) == {}
+    creds.save_claude_token(home, "tok")
+    creds.save_gemini_key(home, "AIza-stored")
+    assert credentials_env(home, cfg) == {
+        "CLAUDE_CODE_OAUTH_TOKEN": "tok",
+        "GEMINI_API_KEY": "AIza-stored",
+    }
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-env")
+    assert credentials_env(home, cfg)["GEMINI_API_KEY"] == "AIza-env"
+    monkeypatch.delenv("GEMINI_API_KEY")
+    monkeypatch.setenv("GOOGLE_API_KEY", "g")
+    assert credentials_env(home, cfg) == {"GOOGLE_API_KEY": "g", "CLAUDE_CODE_OAUTH_TOKEN": "tok"}

@@ -1575,3 +1575,125 @@ a.board-row:hover {
     height: 70vh;
   }
 }
+
+/* ---------------------------------------------------------- documentation gaps */
+
+.analyze-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem 0.6rem;
+  flex: 1 1 100%;
+}
+.analyze-form label {
+  flex: 0 1 22rem;
+}
+.analyze-form input {
+  width: 100%;
+}
+.analyze-note {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: var(--t-xs);
+  color: var(--ink-3);
+}
+.req-empty .analyze-form {
+  max-width: 44rem;
+}
+
+.approval-gaps {
+  margin: 0.8rem 0;
+  padding: 0.7rem 0.9rem;
+  background: var(--sheet);
+  border-radius: var(--r-control);
+}
+.approval-gaps > h3 {
+  margin-top: 0;
+  color: var(--ink);
+}
+.gaps-none {
+  font-size: var(--t-s);
+  color: var(--ink-3);
+}
+.gap-group h3 {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0.8rem 0 0.3rem;
+}
+.gap-count {
+  font-weight: 400;
+  color: var(--ink-3);
+}
+.gap-group ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.gap-group li {
+  padding: 0.35rem 0 0.35rem 0.7rem;
+  border-left: 3px solid var(--rule);
+  margin-bottom: 0.3rem;
+  font-size: var(--t-s);
+}
+.gap-group li p {
+  margin: 0.1rem 0 0;
+}
+/* the same state colours as everywhere: red = wrong, amber = needs you, green = now covered */
+.gap-contradiction li,
+.gap-outdated li {
+  border-left-color: var(--fault);
+}
+.gap-incomplete li {
+  border-left-color: var(--attend);
+}
+.gap-undocumented li {
+  border-left-color: var(--ok);
+}
+.gap-where {
+  color: var(--ink-2);
+  word-break: break-all;
+}
+.gap-uc {
+  margin-left: 0.5rem;
+  font-family: var(--mono);
+  font-size: 0.86em;
+  background: var(--paper);
+  border: 0;
+  border-radius: var(--r-control);
+  padding: 0 0.35rem;
+  color: var(--ink);
+}
+button.gap-uc {
+  cursor: pointer;
+  text-decoration: underline;
+}
+.gap-docs {
+  margin-top: 0.6rem;
+  font-size: var(--t-s);
+}
+.gap-docs summary {
+  cursor: pointer;
+  color: var(--ink-2);
+}
+.req-gaps {
+  border-top: 1px solid var(--rule);
+  margin-top: 0.6rem;
+  padding: 0 0.6rem 1rem 0.5rem;
+}
+.req-gaps .pane-heading {
+  padding-left: 0.5rem;
+}
+.gaps.is-compact .gap-group h3 {
+  font-size: var(--t-xs);
+}
+.gaps.is-compact .gap-group li {
+  font-size: var(--t-xs);
+}
+
+.delivery-text {
+  white-space: pre-wrap;
+  max-width: 90ch;
+  font-family: var(--sans);
+  font-size: var(--t-s);
+}

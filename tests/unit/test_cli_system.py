@@ -55,12 +55,61 @@ def test_login_claude_saves_pasted_token(
     assert "tok-xyz" not in result.output
 
 
-def test_login_gemini_uses_env_key(
-    home: FactoryPaths, stub: StubDocker, monkeypatch: pytest.MonkeyPatch
+@pytest.fixture
+def no_gemini_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A user home of our own: never the real ~/.gemini/.env."""
+    user = tmp_path / "user"
+    user.mkdir()
+    monkeypatch.setenv("HOME", str(user))
+    for var in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    return user
+
+
+def test_login_gemini_stores_the_env_key(
+    home: FactoryPaths, stub: StubDocker, no_gemini_env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-from-env")
     result = runner.invoke(app, ["login", "gemini"])
-    assert result.exit_code == 0 and "Nothing to do" in result.output
+    assert result.exit_code == 0, result.output
+    stored = home.secrets / "gemini.key"
+    assert stored.read_text() == "AIza-from-env\n" and stored.stat().st_mode & 0o777 == 0o600
+    assert "GEMINI_API_KEY in your environment" in result.output
+    assert "AIza-from-env" not in result.output
+
+
+@pytest.mark.parametrize(
+    ("file", "content"),
+    [
+        (".gemini/.env", '# gemini\nexport GEMINI_API_KEY="AIza-dotenv"  # mine\n'),
+        (".env", "OTHER=1\nGOOGLE_API_KEY='AIza-dotenv'\n"),
+    ],
+)
+def test_login_gemini_reads_the_env_files_the_cli_uses(
+    home: FactoryPaths, stub: StubDocker, no_gemini_env: Path, file: str, content: str
+) -> None:
+    (no_gemini_env / file).parent.mkdir(parents=True, exist_ok=True)
+    (no_gemini_env / file).write_text(content)
+    result = runner.invoke(app, ["login", "gemini"])
+    assert result.exit_code == 0, result.output
+    assert (home.secrets / "gemini.key").read_text() == "AIza-dotenv\n"
+    assert f"~/{file}" in result.output
+
+
+def test_login_gemini_asks_when_no_key_is_found(
+    home: FactoryPaths, stub: StubDocker, no_gemini_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(system.getpass, "getpass", lambda prompt: "  AIza-pasted ")
+    result = runner.invoke(app, ["login", "gemini"])
+    assert result.exit_code == 0, result.output
+    assert (home.secrets / "gemini.key").read_text() == "AIza-pasted\n"
+    assert "aistudio.google.com" in result.output and "what you pasted" in result.output
+    # --paste replaces a found key; a bad value is refused and nothing changes
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-env")
+    monkeypatch.setattr(system.getpass, "getpass", lambda prompt: "two words")
+    bad = runner.invoke(app, ["login", "gemini", "--paste"])
+    assert bad.exit_code == 1 and "doesn't look like an API key" in bad.output
+    assert (home.secrets / "gemini.key").read_text() == "AIza-pasted\n"
 
 
 def test_login_codex_imports_host_auth(

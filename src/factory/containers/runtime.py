@@ -23,6 +23,24 @@ from factory.core.paths import FactoryPaths
 WORKSPACE = Path("/workspace")
 FACTORY_DIR = Path("/factory")
 CLAUDE_TOKEN_FILE = "claude.token"
+GEMINI_KEY_FILE = "gemini.key"
+# secrets saved by `factory login`, by the variable containers receive them as
+STORED_SECRETS = {"CLAUDE_CODE_OAUTH_TOKEN": CLAUDE_TOKEN_FILE, "GEMINI_API_KEY": GEMINI_KEY_FILE}
+
+
+def credentials_env(paths: FactoryPaths, cfg: FactoryConfig) -> dict[str, str]:
+    """Variables a task container gets: the passthrough ones set in this environment, then
+    what `factory login` stored (so it works without your shell profile, e.g. from launchd).
+    A variable already set in the environment wins over the stored value."""
+    env = {k: os.environ[k] for k in cfg.runtime.env_passthrough if os.environ.get(k)}
+    for var, name in STORED_SECRETS.items():
+        stored = paths.secrets / name
+        if var in env or not stored.exists():
+            continue
+        if var == "GEMINI_API_KEY" and "GOOGLE_API_KEY" in env:
+            continue  # gemini already has a key
+        env[var] = stored.read_text(encoding="utf-8").strip()
+    return env
 
 
 def container_name(task_id: str) -> str:
@@ -179,11 +197,7 @@ class ContainerRuntime:
         return [*args, image, "sleep", "infinity"]
 
     def _credentials_env(self, cfg: FactoryConfig) -> dict[str, str]:
-        env = {k: os.environ[k] for k in cfg.runtime.env_passthrough if os.environ.get(k)}
-        token = self.paths.secrets / CLAUDE_TOKEN_FILE
-        if "CLAUDE_CODE_OAUTH_TOKEN" not in env and token.exists():
-            env["CLAUDE_CODE_OAUTH_TOKEN"] = token.read_text(encoding="utf-8").strip()
-        return env
+        return credentials_env(self.paths, cfg)
 
     def _setup(
         self, env: TaskEnv, name: str, mounts: dict[Path, Path], exec_env: dict[str, str]

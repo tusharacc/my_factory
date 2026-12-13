@@ -12,7 +12,7 @@ from rich.table import Table
 
 from factory.core.config import TaskSize
 from factory.core.db import Database
-from factory.core.models import TaskStatus
+from factory.core.models import Task, TaskStatus
 from factory.core.paths import FactoryPaths
 from factory.core.projects import (
     ProjectError,
@@ -34,7 +34,9 @@ from factory.core.tasks import (
     request_changes,
 )
 from factory.pipeline.actions import retry_task
-from factory.pipeline.engine import Engine, EngineBusy
+from factory.pipeline.artifacts import AnalystReport
+from factory.pipeline.engine import DELIVERY_FILE, Engine, EngineBusy, gap_lines
+from factory.requirements.docs import analysis_text
 
 console = Console()
 err = Console(stderr=True)
@@ -82,14 +84,42 @@ def _execute(paths: FactoryPaths, db: Database, task_id: str) -> None:
         raise _fail(str(exc)) from exc
     except KeyboardInterrupt:
         raise _fail(f"interrupted — resume with: factory retry {task_id}", 130) from None
-    _after_run(db, task_id, status)
+    _after_run(paths, db, task_id, status)
 
 
-def _after_run(db: Database, task_id: str, status: TaskStatus) -> None:
+def _gaps(task: Task) -> list[str]:
+    """The documentation gaps of the task's latest analysis, as printable lines."""
+    runs = [
+        r
+        for r in task.stage_runs
+        if r.stage == "analyst" and r.status == "succeeded" and r.artifact_path
+    ]
+    if not runs or not Path(runs[-1].artifact_path or "").exists():
+        return []
+    try:
+        report = AnalystReport.model_validate_json(Path(runs[-1].artifact_path or "").read_text())
+    except ValueError:
+        return []
+    return gap_lines(report.gaps)
+
+
+def _print_gaps(task: Task) -> None:
+    lines = _gaps(task)
+    if lines:
+        n = sum(1 for ln in lines if ln.startswith("  - "))
+        console.print(f"  documentation gaps ({n}):")
+        for ln in lines:
+            console.print(f"  {ln}", markup=False, highlight=False)
+
+
+def _after_run(paths: FactoryPaths, db: Database, task_id: str, status: TaskStatus) -> None:
     with db.session() as s:
         task = get_task(s, task_id)
         if status == TaskStatus.DONE:
             console.print(f"[green]✔ {task.id} done[/green] → {task.pr_url}")
+            note = paths.tasks / task.id / DELIVERY_FILE
+            if task.pr_url and not task.pr_url.startswith("http") and note.exists():
+                console.print(f"  description (incl. factory report): {note}")
         elif status == TaskStatus.NEEDS_INPUT:
             console.print(f"[yellow]{task.id} is waiting for your answer:[/yellow]")
             for q in pending_questions(task):
@@ -108,6 +138,7 @@ def _after_run(db: Database, task_id: str, status: TaskStatus) -> None:
                     f"  review:   {payload['path']}  (README.md, use-cases/, "
                     "diagrams/*.excalidraw — open at excalidraw.com)"
                 )
+            _print_gaps(task)
             console.print(
                 f"Approve: [bold]factory approve {task.id}[/bold]   "
                 f'Request changes: [bold]factory revise {task.id} "…"[/bold]'
@@ -257,24 +288,23 @@ def register_commands(app: typer.Typer) -> None:
         project: Annotated[
             str | None, typer.Argument(help="Project id/name/path (default: this repo).")
         ] = None,
+        focus: Annotated[
+            str | None,
+            typer.Option("--focus", "-f", help="Only this area, e.g. 'billing' (large apps)."),
+        ] = None,
         no_start: Annotated[bool, typer.Option("--no-start", help="Only queue it.")] = False,
         home: HomeOpt = None,
     ) -> None:
-        """Reverse-engineer a project's requirements (use cases + diagrams) into a draft PR."""
+        """Reverse-engineer a project's requirements (use cases + diagrams), compare them with its
+        existing documentation and report the gaps; delivered as a draft PR after your approval."""
         paths, db = _db(home)
         try:
             with db.session() as s:
                 proj = _resolve_project(s, project)
-                task = create_task(
-                    s,
-                    proj,
-                    "Analyze the codebase and document its requirements\n\n"
-                    "Reverse-engineer use cases, actors and sequence diagrams for "
-                    f"{proj.name} into the living requirements.",
-                    size=TaskSize.ANALYSIS,
-                )
+                task = create_task(s, proj, analysis_text(proj.name, focus), size=TaskSize.ANALYSIS)
                 task_id = task.id
-                console.print(f"[bold]{task_id}[/bold] queued: analyze {proj.name}")
+                area = f" ({focus})" if focus else ""
+                console.print(f"[bold]{task_id}[/bold] queued: analyze {proj.name}{area}")
         except (ProjectError, TaskError) as exc:
             raise _fail(str(exc)) from exc
         if not no_start:
@@ -350,6 +380,7 @@ def register_commands(app: typer.Typer) -> None:
                     console.print(t)
                 for q in pending_questions(task):
                     console.print(f"[yellow]  ? #{q.id} ({q.stage}) {q.text}[/yellow]")
+                _print_gaps(task)
                 if task.status == TaskStatus.AWAITING_APPROVAL:
                     console.print(
                         f"[yellow]  requirements await approval: factory approve {task.id}"

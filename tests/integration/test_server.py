@@ -149,6 +149,8 @@ def test_task_runs_in_background_to_done(h: Harness, gh_repo: Path) -> None:
     assert h.get(f"/api/tasks/{t['id']}/artifact/triage")["size"] == "bug"
     assert h.client.get(f"/api/tasks/{t['id']}/artifact/nope").status_code == 404
     assert "a + b" in h.client.get(f"/api/tasks/{t['id']}/diff").text
+    delivery = h.client.get(f"/api/tasks/{t['id']}/delivery").text
+    assert delivery.startswith("# ") and "Factory report" in delivery
     logs = h.get(f"/api/tasks/{t['id']}/logs", params={"stage": "implement"})
     assert logs and logs[0]["name"] == "implement-1.log"
     events = h.get("/api/events/recent", params={"task": t["id"]})
@@ -165,6 +167,7 @@ def test_queued_task_can_be_started_and_cancelled(h: Harness, gh_repo: Path) -> 
     p = h.post("/api/projects", {"path": str(gh_repo)}, code=201)
     t = h.post("/api/tasks", {"project": p["id"], "text": "Fix add()", "start": False}, code=201)
     assert h.get(f"/api/tasks/{t['id']}")["status"] == "queued"
+    assert h.client.get(f"/api/tasks/{t['id']}/delivery").status_code == 404
     assert h.post(f"/api/tasks/{t['id']}/cancel")["status"] == "cancelled"
     assert h.client.post(f"/api/tasks/{t['id']}/start").status_code == 409
     assert h.client.post(f"/api/tasks/{t['id']}/cancel").status_code == 409
@@ -361,6 +364,10 @@ def test_analyze_endpoint(h: Harness, gh_repo: Path) -> None:
     h.wait()
     d = h.get(f"/api/tasks/{t['id']}")
     assert d["size"] == "analysis" and d["status"] == "awaiting_approval"
+    assert d["approval"]["version"] == 1 and d["approval"]["gaps"] == 0
+    focused = h.post(f"/api/projects/{p['id']}/analyze", {"focus": "billing"}, code=201)
+    assert focused["title"].endswith(": billing")
+    assert "Focus: billing" in h.get(f"/api/tasks/{focused['id']}")["body"]
 
 
 # ---------------------------------------------------------------------- SSE
@@ -380,3 +387,11 @@ def test_event_stream(h: Harness, gh_repo: Path) -> None:
     assert all(d["task_id"] == t["id"] for d in data)
     ids = [d["id"] for d in data]
     assert ids == sorted(ids)
+
+
+def test_event_stream_ends_when_the_server_stops(h: Harness) -> None:
+    """Ctrl-C must not wait for the dashboard's open live stream."""
+    h.app.state.stopping = lambda: True
+    with h.client.stream("GET", "/api/events", params={"after": 0}) as r:
+        body = "".join(r.iter_text())
+    assert body.startswith(": connected")

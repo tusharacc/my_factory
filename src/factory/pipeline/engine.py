@@ -50,10 +50,12 @@ from factory.metering import candidates, near_cap, over_cap
 from factory.pipeline.agents import AgentDef, AgentDefError, load_agent
 from factory.pipeline.artifacts import (
     ARTIFACTS,
+    GAP_KINDS,
     AnalystReport,
     Artifact,
     ArtifactError,
     DeliverySummary,
+    Gap,
     ReviewReport,
     Spec,
     TriageReport,
@@ -62,6 +64,7 @@ from factory.pipeline.artifacts import (
     schema_json,
 )
 from factory.redact import redact
+from factory.requirements.docs import DocList, analysis_focus, find_docs
 from factory.requirements.generate import YAML_NAME, iterate
 from factory.requirements.schema import Requirements, RequirementsError, parse
 
@@ -318,6 +321,7 @@ class Engine:
                 affected=report.affected if report else [],
                 version=report.version if report else None,
                 summary=report.diff_summary if report else "",
+                gaps=len(report.gaps) if report else 0,
                 path=str(ctx.ws.path / rel),
             )
         summary = report.diff_summary if report else ""
@@ -620,6 +624,10 @@ class Engine:
         except (StageFailed, _Wait):
             title, body = title_fallback, "\n".join(f"- {h}" for h in history)
         body += "\n\n" + self._factory_report(ctx)
+        # kept for every delivery: a local-only repo has no PR to hold the description
+        (self.paths.tasks / ctx.task_id / DELIVERY_FILE).write_text(
+            f"# {title}\n\n{body}\n", encoding="utf-8"
+        )
         result = deliver(
             ctx.ws,
             branch=branch,
@@ -664,6 +672,8 @@ class Engine:
                 "",
                 f"Affected use cases: {links}",
             ]
+        if req and req.gaps:
+            lines += ["", f"**Documentation gaps** ({len(req.gaps)})", *gap_lines(req.gaps)]
         review = self._latest_of(ctx.task_id, "review-", ReviewReport)
         if review and review.findings:
             lines += ["", "**Open review findings**"]
@@ -743,10 +753,15 @@ class Engine:
                     for u in req.use_cases
                     if u.id in report.affected
                 ]
+        reverse = task.size == TaskSize.ANALYSIS
+        docs = find_docs(ctx.ws.path, rel) if reverse else DocList()
         return {
             "path": rel,
             "file": f"{rel}/{YAML_NAME}",
-            "mode": "reverse" if task.size == TaskSize.ANALYSIS else "update",
+            "mode": "reverse" if reverse else "update",
+            "focus": analysis_focus(task.body) if reverse else None,
+            "docs": docs.files,
+            "more_docs": docs.more,
             "exists": current.exists(),
             "affected": affected,
             "version": report.version if report else 0,
@@ -886,6 +901,31 @@ class _Ctx:
             task = s.get(Task, self.task_id)
             assert task is not None
             return Path(task.project.path)
+
+
+DELIVERY_FILE = "delivery.md"  # in ~/.factory/tasks/<id>/
+
+GAP_TITLE = {
+    "contradiction": "Docs contradict the code",
+    "outdated": "Docs describe what the code no longer does",
+    "incomplete": "Needs your input",
+    "undocumented": "Not in any document (now in the use cases)",
+}
+
+
+def gap_lines(gaps: list[Gap]) -> list[str]:
+    """Markdown bullets, grouped by kind, most urgent first."""
+    lines: list[str] = []
+    for kind in GAP_KINDS:
+        group = [g for g in gaps if g.kind == kind]
+        if not group:
+            continue
+        lines.append(f"- {GAP_TITLE[kind]}:")
+        for g in group:
+            ref = f" ({g.uc_ref})" if g.uc_ref else ""
+            fix = f" Suggestion: {g.suggestion}" if g.suggestion else ""
+            lines.append(f"  - `{g.where}`{ref}: {g.detail}{fix}")
+    return lines
 
 
 _MESSAGE_RE = re.compile(r'^"?(?:message|error|detail)"?\s*:\s*"?(.*?)"?,?$', re.I)

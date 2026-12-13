@@ -52,6 +52,8 @@ from factory.git.delivery import GhCli, GitHubClient
 from factory.git.repo import GitError, Workspace
 from factory.metering import used_today
 from factory.pipeline.actions import retry_task
+from factory.pipeline.engine import DELIVERY_FILE
+from factory.requirements.docs import analysis_text
 from factory.server import reqservice as rs
 from factory.server.runner import TaskRunner
 
@@ -87,6 +89,10 @@ class NewTask(BaseModel):
     text: str
     size: TaskSize | None = None
     start: bool = True
+
+
+class AnalyzeBody(BaseModel):
+    focus: str | None = None
 
 
 class AnswerBody(BaseModel):
@@ -340,16 +346,11 @@ def create_app(
         return out
 
     @app.post("/api/projects/{ref}/analyze", status_code=201)
-    def analyze(ref: str, s: Any = S) -> dict[str, Any]:
+    def analyze(ref: str, body: AnalyzeBody | None = None, s: Any = S) -> dict[str, Any]:
         p = _project(s, ref)
+        focus = body.focus if body else None
         t = create_task(
-            s,
-            p,
-            "Analyze the codebase and document its requirements\n\n"
-            f"Reverse-engineer use cases, actors and sequence diagrams for {p.name} "
-            "into the living requirements.",
-            size=TaskSize.ANALYSIS,
-            source=TaskSource.DASHBOARD,
+            s, p, analysis_text(p.name, focus), size=TaskSize.ANALYSIS, source=TaskSource.DASHBOARD
         )
         s.commit()
         runner.submit(t.id)
@@ -444,6 +445,14 @@ def create_app(
             raise HTTPException(404, f"no output for stage {stage}")
         return json.loads(Path(runs[-1].artifact_path or "").read_text(encoding="utf-8"))
 
+    @app.get("/api/tasks/{ref}/delivery", response_class=PlainTextResponse)
+    def delivery(ref: str, s: Any = S) -> str:
+        """The pull request title and description (Markdown), also for local deliveries."""
+        f = paths.tasks / _task(s, ref).id / DELIVERY_FILE
+        if not f.exists():
+            raise HTTPException(404, "not delivered yet")
+        return f.read_text(encoding="utf-8")
+
     @app.get("/api/tasks/{ref}/diff", response_class=PlainTextResponse)
     def task_diff(ref: str, s: Any = S) -> str:
         t = _task(s, ref)
@@ -490,7 +499,8 @@ def create_app(
                     last = s.scalar(select(Event.id).order_by(Event.id.desc()).limit(1)) or 0
             yield ": connected\n\n"
             idle = 0.0
-            while not await request.is_disconnected():
+            stopping = getattr(request.app.state, "stopping", lambda: False)
+            while not stopping() and not await request.is_disconnected():
                 with db.session() as s:
                     q = select(Event).where(Event.id > last).order_by(Event.id).limit(500)
                     if task:

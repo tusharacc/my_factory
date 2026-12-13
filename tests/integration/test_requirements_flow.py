@@ -281,3 +281,81 @@ def _seed_requirements(repo: Path, gitenv: Path, yaml_text: str) -> None:
     (req_dir / "use-cases.yaml").write_text(yaml_text)
     iterate(req_dir, base=None, task_id=None)
     _commit_all(repo, gitenv, "docs: requirements")
+
+
+def test_analysis_compares_existing_docs_and_reports_gaps(
+    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path, fake_github: FakeGitHub
+) -> None:
+    from factory.requirements.docs import analysis_text
+
+    (gh_repo / "docs").mkdir()
+    (gh_repo / "docs" / "math.md").write_text("add() returns the sum.\n")
+    sh("git", "add", "-A", cwd=gh_repo)
+    sh("git", "commit", "-qm", "docs", cwd=gh_repo)
+    sh("git", "push", "-q", "origin", "HEAD", cwd=gh_repo)
+    fakes = Fakes().happy()
+    fakes.claude.script["analyst"] = [
+        step(
+            files={REQ_FILE: REQ_V1},
+            artifact={
+                **ANALYST,
+                "docs_read": ["README.md", "docs/math.md"],
+                "gaps": [
+                    {
+                        "kind": "undocumented",
+                        "where": "app.py:1",
+                        "detail": "add() exists",
+                        "uc_ref": "UC-001",
+                    },
+                    {
+                        "kind": "contradiction",
+                        "where": "docs/math.md",
+                        "detail": "says sum",
+                        "suggestion": "fix add()",
+                    },
+                    {"kind": "bogus", "where": "x", "detail": "rejected kind"},
+                ],
+            },
+        ),
+        step(
+            files={REQ_FILE: REQ_V1},
+            artifact={
+                **ANALYST,
+                "gaps": [
+                    {
+                        "kind": "undocumented",
+                        "where": "app.py:1",
+                        "detail": "add() exists",
+                        "uc_ref": "UC-001",
+                    },
+                    {
+                        "kind": "contradiction",
+                        "where": "docs/math.md",
+                        "detail": "says sum",
+                        "suggestion": "fix add()",
+                    },
+                ],
+            },
+        ),
+    ]
+    tid = new_task(db, gh_repo, text=analysis_text("calc", "arithmetic"), size=TaskSize.ANALYSIS)
+    eng = engine(db, home, fakes, fake_github)
+    assert eng.run(tid) == TaskStatus.AWAITING_APPROVAL
+    prompt = fakes.claude.calls[0].prompt
+    assert "**Focus: arithmetic.**" in prompt
+    assert "- `docs/math.md`" in prompt and "- `README.md`" in prompt
+    assert "use-cases.yaml`" in prompt and "- `docs/requirements" not in prompt
+    # an invalid gap kind is an artifact error: corrected on the retry
+    assert len(fakes.claude.calls) == 2
+    with db.session() as s:
+        waiting = [e for e in get_task(s, tid).events if e.type == "task.awaiting_approval"]
+        assert waiting[-1].payload["gaps"] == 2 and waiting[-1].payload["version"] == 1
+    with db.session() as s:
+        approve(s, get_task(s, tid))
+    assert eng.run(tid) == TaskStatus.DONE
+    body = fake_github.created[0]["body"]
+    assert "**Documentation gaps** (2)" in body
+    # most urgent first
+    assert body.index("Docs contradict the code") < body.index("Not in any document")
+    assert "`docs/math.md`: says sum Suggestion: fix add()" in body
+    assert "`app.py:1` (UC-001): add() exists" in body

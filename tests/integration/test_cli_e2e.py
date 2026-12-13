@@ -106,7 +106,11 @@ analyst:
         actors: [{ id: A-user, name: User }]
         use_cases:
           - { id: UC-001, title: Add numbers, primary_actor: A-user, main_flow: [add] }
-    artifact: {summary: "documented add", rationale: "Initial analysis."}
+    artifact:
+      summary: "documented add"
+      rationale: "Initial analysis."
+      gaps:
+        - {kind: incomplete, where: "app.py", detail: "What is the maximum operand?"}
   - files:
       docs/requirements/use-cases.yaml: |
         system: { name: App }
@@ -114,7 +118,10 @@ analyst:
         use_cases:
           - { id: UC-001, title: Add numbers, primary_actor: A-user, main_flow: [add] }
           - { id: UC-002, title: Show history, primary_actor: A-user, main_flow: [list] }
-    artifact: {summary: "added history"}
+    artifact:
+      summary: "added history"
+      gaps:
+        - {kind: outdated, where: "docs/old.md", detail: "describes a removed export"}
 foreman:
   - artifact: {pr_title: "docs: requirements", pr_body: "body"}
 """
@@ -129,14 +136,18 @@ def test_analyze_approve_and_revise_via_cli(
     home.home.mkdir(parents=True, exist_ok=True)
     home.config_file.write_text("runtime: {mode: host}\n")
 
-    r = runner.invoke(app, ["analyze", str(local_repo)])
+    r = runner.invoke(app, ["analyze", str(local_repo), "--focus", "arithmetic"])
     assert r.exit_code == 0, r.output
+    assert "analyze" in r.output and "(arithmetic)" in r.output
     assert "waiting for your approval" in r.output and "affected: UC-001" in r.output
+    assert "documentation gaps (1)" in r.output and "Needs your input:" in r.output
+    assert "`app.py`: What is the maximum operand?" in r.output
     assert "factory approve" in r.output
     task_id = r.output.split()[0]
     st = runner.invoke(app, ["status", task_id])
     assert "awaiting_approval" in st.output and "requirements await approval" in st.output
     assert "route: analyst → gate:approval → deliver" in st.output
+    assert "documentation gaps (1)" in st.output
 
     assert runner.invoke(app, ["answer", task_id, "x"]).exit_code == 1
     r = runner.invoke(app, ["revise", task_id, "Also document the history screen"])
@@ -152,6 +163,11 @@ def test_analyze_approve_and_revise_via_cli(
     r = runner.invoke(app, ["approve", task_id])
     assert r.exit_code == 0, r.output
     assert "done" in r.output
+    assert "description (incl. factory report):" in r.output
+    note = (home.tasks / task_id / "delivery.md").read_text()
+    # the latest analysis wins (the revised one)
+    assert "**Documentation gaps** (1)" in note and "removed export" in note
+    assert "maximum operand" not in note
     assert runner.invoke(app, ["approve", task_id]).exit_code == 1
     branch = sh("git", "branch", "--list", "factory/*", cwd=local_repo).strip(" *")
     files = sh("git", "ls-tree", "-r", "--name-only", branch, cwd=local_repo)

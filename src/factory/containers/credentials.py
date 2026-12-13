@@ -4,8 +4,9 @@
   (passed as CLAUDE_CODE_OAUTH_TOKEN), or an interactive login kept in a volume.
 - codex: ``~/.codex/auth.json`` imported into the ``factory-cred-codex`` volume, or a
   device-code login inside a container. Token refreshes persist in the volume.
-- gemini: GEMINI_API_KEY/GOOGLE_API_KEY passed through from the host environment, or an
-  interactive login kept in a volume.
+- gemini: an API key stored in ``~/.factory/secrets`` by ``factory login gemini`` (taken from
+  the environment, ``~/.gemini/.env`` or ``~/.env``, or pasted), passed as GEMINI_API_KEY;
+  a GEMINI_API_KEY/GOOGLE_API_KEY set in the environment wins. Or an interactive login in a volume.
 GitHub credentials are never handled here.
 """
 
@@ -21,7 +22,7 @@ from pathlib import Path
 from factory.backends.base import ExecResult
 from factory.containers.docker import Docker, DockerError
 from factory.containers.images import AGENT_UID, CRED_DIRS
-from factory.containers.runtime import CLAUDE_TOKEN_FILE, cred_volume
+from factory.containers.runtime import CLAUDE_TOKEN_FILE, GEMINI_KEY_FILE, cred_volume
 from factory.core.config import FactoryConfig
 from factory.core.paths import FactoryPaths
 
@@ -80,21 +81,66 @@ def status(
         keys = [k for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY") if k in passthrough]
         if keys:
             return CredStatus(backend, True, f"{keys[0]} from environment")
+        if (paths.secrets / GEMINI_KEY_FILE).exists():
+            return CredStatus(backend, True, "API key in ~/.factory/secrets (factory login gemini)")
     if image and _volume_has(docker, image, backend):
         return CredStatus(backend, True, f"login stored in volume {cred_volume(backend)}")
     return CredStatus(backend, False, f"not configured — run: factory login {backend}")
 
 
-def save_claude_token(paths: FactoryPaths, token: str) -> Path:
-    token = token.strip()
-    if not token or any(c.isspace() for c in token):
-        raise ValueError("that doesn't look like a token (empty or contains spaces)")
+def _save_secret(paths: FactoryPaths, name: str, value: str, what: str) -> Path:
+    value = value.strip()
+    if not value or any(c.isspace() for c in value):
+        raise ValueError(f"that doesn't look like {what} (empty or contains spaces)")
     paths.ensure()
-    target = paths.secrets / CLAUDE_TOKEN_FILE
+    target = paths.secrets / name
     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as fh:
-        fh.write(token + "\n")
+        fh.write(value + "\n")
+    os.chmod(target, 0o600)  # also when the file already existed with other modes
     return target
+
+
+def save_claude_token(paths: FactoryPaths, token: str) -> Path:
+    return _save_secret(paths, CLAUDE_TOKEN_FILE, token, "a token")
+
+
+def save_gemini_key(paths: FactoryPaths, key: str) -> Path:
+    return _save_secret(paths, GEMINI_KEY_FILE, key, "an API key")
+
+
+GEMINI_VARS = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
+
+
+def _dotenv_value(file: Path, names: tuple[str, ...]) -> str | None:
+    """``NAME=value`` (optionally ``export``ed or quoted) from a .env file, without running it."""
+    try:
+        lines = file.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        line = line.strip()
+        if line.startswith("export "):
+            line = line[len("export ") :].lstrip()
+        name, sep, value = line.partition("=")
+        if sep and name.strip() in names:
+            value = value.split(" #", 1)[0].strip().strip("'\"")
+            if value:
+                return value
+    return None
+
+
+def host_gemini_key(user_home: Path) -> tuple[str, str] | None:
+    """The key the gemini CLI would use on this machine, and where it came from: the
+    environment, then the .env files the CLI reads (``~/.gemini/.env``, ``~/.env``)."""
+    for var in GEMINI_VARS:
+        if os.environ.get(var):
+            return os.environ[var], f"{var} in your environment"
+    for file in (user_home / ".gemini" / ".env", user_home / ".env"):
+        value = _dotenv_value(file, GEMINI_VARS)
+        if value:
+            return value, f"~/{file.relative_to(user_home)}"
+    return None
 
 
 def import_codex_auth(docker: Docker, image: str, source: Path) -> None:
