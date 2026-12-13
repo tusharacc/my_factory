@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -152,6 +153,35 @@ class Workspace:
         return git("branch", "--show-current", cwd=self.path)
 
 
+SF_DATALESS = 0x40000000  # macOS: the file's content lives only in iCloud (sys/stat.h)
+
+
+def cloud_only_files(repo: Path, limit: int = 3) -> list[Path]:
+    """Git files of ``repo`` that iCloud ("Optimize Mac Storage") moved off this Mac.
+
+    Reading one makes git wait for iCloud to download it, which can hang the clone. Only the
+    file flags are read here, which never triggers a download."""
+    found: list[Path] = []
+    stack = [repo / ".git"]
+    while stack and len(found) < limit:
+        try:
+            entries = list(os.scandir(stack.pop()))
+        except OSError:
+            continue
+        for e in entries:
+            try:
+                st = e.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if getattr(st, "st_flags", 0) & SF_DATALESS:
+                found.append(Path(e.path))
+                if len(found) >= limit:
+                    break
+            elif e.is_dir(follow_symlinks=False):
+                stack.append(Path(e.path))
+    return found
+
+
 def create_workspace(
     project_path: Path,
     dest: Path,
@@ -169,6 +199,14 @@ def create_workspace(
     if dest.exists() and (dest / ".git").exists():
         ws = Workspace(dest)
         return ws, _base_ref(ws, default)
+    offline = cloud_only_files(project_path)
+    if offline:
+        raise GitError(
+            f"{project_path} is stored in iCloud and some of its git files are not on this Mac "
+            f"(e.g. {offline[0].relative_to(project_path)}), so copying it would hang. In Finder, "
+            "right-click the folder → Keep Downloaded (or move the repo out of iCloud Drive), "
+            "then retry."
+        )
     dest.parent.mkdir(parents=True, exist_ok=True)
     git(
         "clone",
