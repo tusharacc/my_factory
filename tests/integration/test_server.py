@@ -387,3 +387,11 @@ def test_event_stream(h: Harness, gh_repo: Path) -> None:
     assert all(d["task_id"] == t["id"] for d in data)
     ids = [d["id"] for d in data]
     assert ids == sorted(ids)
+
+
+def test_event_stream_ends_when_the_server_stops(h: Harness) -> None:
+    """Ctrl-C must not wait for the dashboard's open live stream."""
+    h.app.state.stopping = lambda: True
+    with h.client.stream("GET", "/api/events", params={"after": 0}) as r:
+        body = "".join(r.iter_text())
+    assert body.startswith(": connected")

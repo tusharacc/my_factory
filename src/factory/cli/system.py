@@ -273,4 +273,13 @@ def register_serve(app: typer.Typer) -> None:
             console.print(f"{WARN} dashboard not built: run ./start.sh (needs Node 20)")
         if open_browser:
             threading.Timer(1.0, lambda: webbrowser.open(url)).start()
-        uvicorn.run(app_, host="127.0.0.1", port=port, log_level="warning")
+        server = uvicorn.Server(
+            uvicorn.Config(
+                app_, host="127.0.0.1", port=port, log_level="warning", timeout_graceful_shutdown=3
+            )
+        )
+        # Ctrl-C sets should_exit: the dashboard's live event streams end themselves, so the
+        # graceful shutdown doesn't wait on them (the timeout above is only a backstop)
+        app_.state.stopping = lambda: server.should_exit
+        server.run()
+        console.print("Factory server stopped.")

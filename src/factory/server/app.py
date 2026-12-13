@@ -499,7 +499,8 @@ def create_app(
                     last = s.scalar(select(Event.id).order_by(Event.id.desc()).limit(1)) or 0
             yield ": connected\n\n"
             idle = 0.0
-            while not await request.is_disconnected():
+            stopping = getattr(request.app.state, "stopping", lambda: False)
+            while not stopping() and not await request.is_disconnected():
                 with db.session() as s:
                     q = select(Event).where(Event.id > last).order_by(Event.id).limit(500)
                     if task:

@@ -3,6 +3,9 @@
 Concurrency is ``limits.max_concurrent_tasks``; tasks of one project still serialize through the
 engine's project lock. Engine progress lines become ``log.line`` events, so the dashboard can
 show them live (SSE reads the event table, which also covers tasks run from the CLI).
+
+Workers are daemon threads, so stopping the server (Ctrl-C) never waits for a long agent run;
+tasks still running then are marked failed with a hint to retry.
 """
 
 from __future__ import annotations
@@ -10,7 +13,7 @@ from __future__ import annotations
 import threading
 import traceback
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 
 from factory.core.db import Database
 from factory.core.models import Task, TaskStatus
@@ -38,7 +41,8 @@ class TaskRunner:
         self.db = db
         self.paths = paths
         self.engine_factory = engine_factory
-        self._pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="task")
+        self._slots = threading.BoundedSemaphore(max_workers)
+        self._stopping = threading.Event()
         self._lock = threading.Lock()
         self._active: dict[str, Future[None]] = {}
         self.busy_retry_s = busy_retry_s
@@ -50,8 +54,22 @@ class TaskRunner:
             running = self._active.get(task_id)
             if running is not None and not running.done():
                 return False
-            self._active[task_id] = self._pool.submit(self._run, task_id)
-            return True
+            if self._stopping.is_set():
+                return False
+            future: Future[None] = Future()
+            self._active[task_id] = future
+        threading.Thread(
+            target=self._work, args=(task_id, future), name=f"task-{task_id}", daemon=True
+        ).start()
+        return True
+
+    def _work(self, task_id: str, future: Future[None]) -> None:
+        with self._slots:  # at most max_workers tasks run at once; the rest wait here
+            try:
+                if not self._stopping.is_set():
+                    self._run(task_id)
+            finally:
+                future.set_result(None)
 
     def active(self) -> list[str]:
         with self._lock:
@@ -105,7 +123,24 @@ class TaskRunner:
         concurrent.futures.wait(futures, timeout=timeout)
 
     def shutdown(self) -> None:
+        """Stop starting work; tasks still running here are marked failed (resume: retry)."""
+        self._stopping.set()
         with self._lock:
             for t in self._timers:
                 t.cancel()
-        self._pool.shutdown(wait=False, cancel_futures=True)
+        for task_id in self.active():
+            with self.db.session() as s:
+                task = s.get(Task, task_id)
+                if task is None or task.status not in (
+                    TaskStatus.PREPARING,
+                    TaskStatus.RUNNING,
+                    TaskStatus.DELIVERING,
+                ):
+                    continue
+                task.status = TaskStatus.FAILED
+                emit(
+                    s,
+                    task,
+                    "task.failed",
+                    error="the factory server stopped during this task; retry to continue",
+                )
