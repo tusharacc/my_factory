@@ -230,7 +230,8 @@ export function RequirementsPage({ project, query }: { project: string | null; q
 
   const req = snap?.requirements;
   const ucs = req?.use_cases ?? [];
-  const current = ucs.find((u) => u.id === selected) ?? ucs[0];
+  // open on what changed, unless the user picked one
+  const current = ucs.find((u) => u.id === selected) ?? ucs.find((u) => tints[u.id]) ?? ucs[0];
   const actorName = (id: string) => req?.actors.find((a) => a.id === id)?.name ?? id;
   const latest = !at || at === snap?.versions[0]?.sha;
   const taskPaused = !!task && PAUSED.includes(task.status);
@@ -349,7 +350,7 @@ export function RequirementsPage({ project, query }: { project: string | null; q
           <section className="canvas-pane" aria-label="Diagram">
             <div className="canvas-bar">
               <div className="diagram-tabs" role="tablist" aria-label="Diagrams">
-                {snap.diagrams.map((d) => (
+                {[...snap.diagrams].sort((a, b) => (a === "use-case.excalidraw" ? -1 : b === "use-case.excalidraw" ? 1 : a.localeCompare(b))).map((d) => (
                   <button key={d} role="tab" type="button" aria-selected={diagram === d} className={diagram === d ? "is-active" : ""} onClick={() => switchDiagram(d)}>
                     {diagramLabel(d)}
                   </button>

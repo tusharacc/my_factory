@@ -28,7 +28,7 @@ export interface Station {
 export function stationOf(stage: string): StationName | null {
   if (stage.startsWith("verify")) return "verify";
   if (stage.startsWith("review") || stage.startsWith("fix")) return "review";
-  if (stage === "summary") return "deliver";
+  if (stage === "summary" || stage.startsWith("deliver")) return "deliver";
   return (LINE as readonly string[]).includes(stage) ? (stage as StationName) : null;
 }
 

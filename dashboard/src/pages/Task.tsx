@@ -133,7 +133,7 @@ function Attention({ task, reload }: { task: TaskDetail; reload: () => void }) {
     const a = task.approval ?? {};
     return (
       <section className="attention-panel" aria-labelledby="attn-h">
-        <h2 id="attn-h">Approve requirements v{String(a.version ?? "")}</h2>
+        <h2 id="attn-h">{a.version ? `Approve requirements v${a.version}` : "Approve the requirements change"}</h2>
         {typeof a.summary === "string" && <p>{a.summary}</p>}
         {Array.isArray(a.affected) && a.affected.length > 0 && (
           <p className="affected">
@@ -232,7 +232,7 @@ function Actions({ task, reload }: { task: TaskDetail; reload: () => void }) {
 
 function Activity({ task }: { task: TaskDetail }) {
   const [events, setEvents] = useState<FactoryEvent[]>([]);
-  const end = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLDivElement>(null);
   const [follow, setFollow] = useState(true);
   useEffect(() => {
     api.get<FactoryEvent[]>(`/events/recent${qs({ task: task.id, limit: 500 })}`).then(setEvents).catch(() => {});
@@ -243,7 +243,8 @@ function Activity({ task }: { task: TaskDetail }) {
     [task.id],
   );
   useEffect(() => {
-    if (follow) end.current?.scrollIntoView({ block: "nearest" });
+    // scroll the log box only, never the page
+    if (follow && box.current) box.current.scrollTop = box.current.scrollHeight;
   }, [events, follow]);
   const lines = events.map((e) => ({ e, text: eventText(e) })).filter((l) => l.text);
   return (
@@ -252,7 +253,7 @@ function Activity({ task }: { task: TaskDetail }) {
         <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
         Follow new lines
       </label>
-      <div className="log" role="log" aria-live="polite">
+      <div className="log" role="log" aria-live="polite" ref={box}>
         {lines.length === 0 && <p className="empty">No activity yet.</p>}
         {lines.map(({ e, text }) => (
           <div key={e.id} className={`log-line kind-${e.type.split(".")[0]} ev-${e.type.replace(".", "-")}`}>
@@ -260,7 +261,6 @@ function Activity({ task }: { task: TaskDetail }) {
             <span>{text}</span>
           </div>
         ))}
-        <div ref={end} />
       </div>
     </div>
   );
@@ -526,7 +526,7 @@ export function TaskPage({ id }: { id: string }) {
           {task.pr_url && (
             task.pr_url.startsWith("http")
               ? <a href={task.pr_url} target="_blank" rel="noreferrer">Open pull request</a>
-              : <span className="muted">{task.pr_url}</span>
+              : <span className="muted">Delivered to a local branch</span>
           )}
           {task.branch && <code className="branch">{task.branch}</code>}
         </p>

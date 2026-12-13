@@ -13,6 +13,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -315,6 +316,8 @@ class Engine:
                 task,
                 "task.awaiting_approval",
                 affected=report.affected if report else [],
+                version=report.version if report else None,
+                summary=report.diff_summary if report else "",
                 path=str(ctx.ws.path / rel),
             )
         summary = report.diff_summary if report else ""
@@ -516,8 +519,8 @@ class Engine:
                 )
             )
         if resp.error is not ErrorKind.NONE:
-            detail = (raw.stderr or raw.stdout).strip().splitlines()[-1:] or [""]
-            self._finish_run(run_id, StageStatus.FAILED, error=f"{resp.error}: {detail[0][:300]}")
+            detail = error_detail(raw.stderr or raw.stdout)
+            self._finish_run(run_id, StageStatus.FAILED, error=f"{resp.error}: {detail[:300]}")
             if agent.meta.writes_code:
                 ctx.ws.reset_to(head_before)
             return resp.error, f"{resp.error.value} ({detail[0][:200]})"
@@ -883,6 +886,22 @@ class _Ctx:
             task = s.get(Task, self.task_id)
             assert task is not None
             return Path(task.project.path)
+
+
+_MESSAGE_RE = re.compile(r'^"?(?:message|error|detail)"?\s*:\s*"?(.*?)"?,?$', re.I)
+
+
+def error_detail(output: str) -> str:
+    """The most telling line of a failed CLI run: the last one with words in it.
+
+    CLIs often end with a JSON error object, whose last line is just ``}``.
+    """
+    lines = [ln.strip() for ln in reversed(output.strip().splitlines())]
+    for line in lines:
+        m = _MESSAGE_RE.match(line)
+        if m and m.group(1):
+            return m.group(1)
+    return next((ln for ln in lines if re.search(r"[A-Za-z]{3}", ln)), "")
 
 
 def _model_for_stage(stage: str) -> type[Artifact]:

@@ -501,7 +501,15 @@ Bound to `127.0.0.1` only. A random API token in `~/.factory/server.token` is re
 3. **Task**: header (status, branch, PR), stage timeline (backend/model/duration per stage), tabs: *Artifacts* · *Diff* · *Review* · *Verify* · *Logs (live)* · *Questions*. Action bar: Answer / Approve / Request changes / Retry from… / Cancel.
 4. **Requirements**: left = use-case list (search, status filter); centre = Excalidraw canvas (use-case diagram or the selected UC's sequence); right = the UC's detail text; top = version picker + diff toggle; approval bar when opened from a gated task.
 
-The visual design is original: a dense, calm, "control room" layout. It will be detailed with the frontend-design skill in M4.
+The visual design is original: a dense, calm, "control room" layout. See §11.3.
+
+### 11.3 As built (M4)
+- **Server** `factory serve [--port] [--open]` (`server/app.py`): FastAPI on 127.0.0.1. `X-Factory-Token` (or `?token=` for EventSource) from `~/.factory/secrets/server.token`; requests whose `Host` isn't localhost get 403 (DNS rebinding). The dashboard page is served with the token injected. Built assets live in `src/factory/server/static/` (gitignored, shipped as a hatch artifact).
+- **Runner** (`server/runner.py`): tasks run in a thread pool (`limits.max_concurrent_tasks`), each with its own `Engine`. Engine progress lines become `log.line` events. A task that finds its project busy (`EngineBusy`, possibly a CLI run) is retried every 5 s while it stays queued; a crash marks it failed with the trace in the event.
+- **Events**: `GET /api/events?after=&task=` streams the `events` table (poll 0.7 s; unnamed SSE messages, the type is in the data), so CLI-run tasks show up too. `GET /api/events/recent` backfills.
+- **Endpoints as built** differ from §11.1: `GET /tasks/{id}/artifact/{stage}`, `POST /tasks/{id}/start`, `GET /projects/{id}/image` (status only, no build), `requirements?task=|at=` and `requirements/diff?task=|from_=&to=`; no `/image/build` yet.
+- **Requirements editing**: reads never touch the user's checkout (`git show` for refs, the task workspace for tasks). `PUT diagrams/{name}?task=` commits to the task branch, only while the task waits for you; without `task` the layout goes to a `factory/req-layout-<project>` branch and draft PR (the requirements must exist on the branch the factory starts from). Change highlighting tints use-case ovals in the browser only and is stripped before saving.
+- **Design**: light "line board". Colour encodes state only: teal = an agent is working, amber = waiting for you, green = delivered/passed, red = stopped. Each task is a track across fixed station columns (triage … deliver); node shape repeats the state for colour-blind readers. Atkinson Hyperlegible for the UI, JetBrains Mono only for code, ids, logs and diffs.
 
 ---
 

@@ -475,17 +475,15 @@ textarea:focus-visible {
 }
 .board-row {
   display: grid;
-  grid-template-columns: minmax(13rem, 2.2fr) minmax(0, 5fr) 9rem;
+  grid-template-columns: minmax(13rem, 2.2fr) var(--stations) 9rem;
   align-items: center;
-  gap: 0 1rem;
+  gap: 0;
   padding: 0.65rem 1rem;
   border-top: 1px solid var(--rule-soft);
   color: inherit;
   text-decoration: none;
 }
 .board-head {
-  grid-template-columns: minmax(13rem, 2.2fr) var(--stations) 9rem;
-  gap: 0;
   border-top: 0;
   padding-top: 0.55rem;
   padding-bottom: 0.55rem;
@@ -493,11 +491,14 @@ textarea:focus-visible {
   color: var(--ink-3);
   background: #f6f8f9;
 }
-.board-head > :first-child {
-  margin-right: 1rem;
+.board-row > :first-child {
+  padding-right: 1rem;
 }
-.board-head > :last-child {
-  margin-left: 1rem;
+.board-row > :last-child {
+  padding-left: 1rem;
+}
+.board-track-cell {
+  grid-column: span 8;
 }
 .station-head {
   text-align: center;
@@ -1544,6 +1545,9 @@ a.board-row:hover {
   .board-row {
     grid-template-columns: 1fr auto;
     gap: 0.4rem 1rem;
+  }
+  .board-row > :last-child {
+    padding-left: 0;
   }
   .board-track-cell {
     grid-column: 1 / -1;
