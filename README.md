@@ -42,7 +42,7 @@ factory doctor --deep   # Docker, toolchain image, and a one-word prompt to each
 | `factory logs <task> [--stage S]` | Agent logs (secrets redacted) |
 | `factory add [PATH]` / `remove` / `projects` | Register, unregister, list projects |
 | `factory approve <task>` / `revise <task> "<comments>"` | Approve the requirements, or send them back to the Analyst |
-| `factory analyze [PROJECT]` | Reverse-engineer a project's requirements into a PR (always asks for approval) |
+| `factory analyze [PROJECT] [--focus AREA]` | Reverse-engineer a project's requirements, compare them with its existing documentation and list the gaps; delivered as a PR after your approval. `--focus` covers one area of a large app |
 | `factory requirements check\|render [DIR]` | Validate `use-cases.yaml`, or regenerate the Markdown/diagrams after editing it by hand |
 | `factory login <backend>` / `doctor [--deep]` | Connect an LLM backend for containers / check everything |
 | `factory image build [PROJECT]` | Build (or confirm up to date) a project's image |
@@ -81,6 +81,8 @@ docs/requirements/
   CHANGELOG.md                   # one entry per iteration (task, added/changed/retired, why)
 ```
 Use-case IDs are never reused: removed behaviour is `status: retired` (shown grey and dashed). You can rearrange or restyle the diagrams in Excalidraw and add your own notes. The next regeneration keeps those edits; new elements are placed in free space. Start a project's requirements with `factory analyze`.
+
+**Existing apps.** `factory analyze` (or *Document requirements…* on the Projects page) reads the code **and** the repo's documentation (README, `docs/`, ADRs, OpenAPI specs) and reports the gaps at the approval step and in the PR: behaviour no document describes (it is now written up as use cases), documents that contradict the code or describe removed features, and open questions only you can answer. It never edits your documents. For a large app, run it per area: `factory analyze --focus "billing"`.
 
 Customize an agent by copying `src/factory/agents/<role>.md` to `<repo>/.factory/agents/` or `~/.factory/agents/`.
 

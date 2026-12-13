@@ -13,6 +13,8 @@ import {
 import { useLive } from "../live";
 import { Link, navigate } from "../router";
 import type { CanvasHandle, Tint } from "../components/Canvas";
+import { Gaps, useAnalysis } from "../components/Gaps";
+import { AnalyzeForm } from "../components/AnalyzeForm";
 
 const Canvas = lazy(() => import("../components/Canvas"));
 
@@ -179,6 +181,7 @@ export function RequirementsPage({ project, query }: { project: string | null; q
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState("");
   const canvas = useRef<CanvasHandle | null>(null);
+  const analysis = useAnalysis(taskId, task?.updated_at);
 
   const load = useCallback(() => {
     if (!project) return;
@@ -317,10 +320,7 @@ export function RequirementsPage({ project, query }: { project: string | null; q
               : `No requirements in ${snap.path} on the main branch yet.`}
           </p>
           {!taskId && (
-            <button className="button is-primary" onClick={async () => {
-              const t = await api.post<{ id: string }>(`/projects/${project}/analyze`);
-              navigate(`/tasks/${t.id}`);
-            }}>Document requirements from the code</button>
+            <AnalyzeForm project={project} label="Document requirements from the code" />
           )}
         </div>
       )}
@@ -345,6 +345,12 @@ export function RequirementsPage({ project, query }: { project: string | null; q
               })}
             </ul>
             {diff && highlight && !diff.summary.startsWith("no change") && <p className="diff-summary">{diff.summary}</p>}
+            {analysis && (
+              <section className="req-gaps" aria-labelledby="gaps-h">
+                <h2 id="gaps-h" className="pane-heading">Documentation gaps{analysis.gaps?.length ? ` (${analysis.gaps.length})` : ""}</h2>
+                <Gaps report={analysis} compact onUseCase={setSelected} />
+              </section>
+            )}
           </nav>
 
           <section className="canvas-pane" aria-label="Diagram">

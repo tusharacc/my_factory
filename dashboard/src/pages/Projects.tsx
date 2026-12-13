@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, FINISHED, type ImageStatus, type Project, type TaskSummary } from "../api";
 import { useLive } from "../live";
-import { Link, navigate } from "../router";
+import { Link } from "../router";
+import { AnalyzeForm } from "../components/AnalyzeForm";
 import { STATUS_TEXT, ago, statusTone } from "../stations";
 
 function ImageState({ id }: { id: string }) {
@@ -23,6 +24,7 @@ function ProjectRow({ p, tasks, reload }: { p: Project; tasks: TaskSummary[]; re
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [confirming, setConfirming] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
   const active = tasks.filter((t) => !FINISHED.includes(t.status));
   const recent = tasks.filter((t) => FINISHED.includes(t.status)).slice(0, 4);
 
@@ -64,17 +66,14 @@ function ProjectRow({ p, tasks, reload }: { p: Project; tasks: TaskSummary[]; re
       </div>
       <div className="project-actions">
         <Link className="button" to={`/requirements/${p.id}`}>Requirements</Link>
-        <button
-          className="button"
-          disabled={busy}
-          onClick={() => act(async () => {
-            const t = await api.post<TaskSummary>(`/projects/${p.id}/analyze`);
-            navigate(`/tasks/${t.id}`);
-          })}
-          title="Reverse-engineer use cases and diagrams from the code; you approve the result"
-        >
-          Document requirements
-        </button>
+        {analyzing ? (
+          <AnalyzeForm project={p.id} label="Start analysis" onCancel={() => setAnalyzing(false)} />
+        ) : (
+          <button className="button" onClick={() => setAnalyzing(true)}
+            title="Reverse-engineer use cases and diagrams from the code, compare them with the docs, and list the gaps; you approve the result">
+            Document requirements…
+          </button>
+        )}
         {confirming ? (
           <span className="confirm">
             Stop tracking {p.name}? Its repository is not touched.

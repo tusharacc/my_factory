@@ -104,11 +104,26 @@ class TestAgents:
         ctx = _full_context()
         update = agent.render(**ctx)
         assert "update it **incrementally**" in update and "- Split UC-002" in update
+        assert "Existing documentation" not in update and "Report gaps only" in update
         req = dict(ctx["requirements"])  # type: ignore[call-overload]
         ctx["requirements"] = req | {"mode": "reverse", "exists": False}
         ctx["feedback"] = []
         reverse = agent.render(**ctx)
         assert "reverse-engineer" in reverse and "requested changes" not in reverse
+        assert "`docs/api.md`" in reverse and "and 3 more" in reverse
+        assert "Be specific and complete" in reverse
+        assert 'use cases at the "user goal" level' in reverse
+        ctx["requirements"] = req | {
+            "mode": "reverse",
+            "exists": True,
+            "focus": "billing",
+            "docs": [],
+            "more_docs": 0,
+        }
+        focused = agent.render(**ctx)
+        assert "**Focus: billing.**" in focused and 'user goal" level' not in focused
+        assert "no documentation besides the code" in focused
+        assert "already exists: complete and correct it" in focused
         ctx["requirements"] = req | {"mode": "update", "exists": False}
         assert "There are no requirements yet" in agent.render(**ctx)
 
@@ -207,6 +222,9 @@ def _full_context() -> dict[str, object]:
             "file": "docs/requirements/use-cases.yaml",
             "mode": "update",
             "exists": True,
+            "focus": None,
+            "docs": ["README.md", "docs/api.md"],
+            "more_docs": 3,
             "affected": [
                 {
                     "id": "UC-001",

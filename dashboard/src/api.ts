@@ -265,3 +265,22 @@ export interface ReqDiff {
 
 export const PAUSED: TaskStatus[] = ["needs_input", "awaiting_approval"];
 export const FINISHED: TaskStatus[] = ["done", "failed", "cancelled"];
+
+// analyst output (AnalystReport); gaps compare existing docs with the code
+export type GapKind = "contradiction" | "outdated" | "incomplete" | "undocumented";
+export interface Gap {
+  kind: GapKind;
+  where: string;
+  detail: string;
+  uc_ref: string | null;
+  suggestion: string;
+}
+export interface AnalystReport {
+  summary: string;
+  rationale: string;
+  docs_read: string[];
+  gaps: Gap[];
+  version: number;
+  affected: string[];
+  diff_summary: string;
+}

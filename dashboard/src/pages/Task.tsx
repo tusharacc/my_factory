@@ -14,6 +14,7 @@ import {
 import { useEventStream, useLive } from "../live";
 import { Link } from "../router";
 import { RouteTrack } from "../components/Track";
+import { Gaps, useAnalysis } from "../components/Gaps";
 import { STATION_LABEL, STATUS_TEXT, ago, duration, stationOf, stations, statusTone } from "../stations";
 
 type Tab = "activity" | "stages" | "diff" | "review" | "verify";
@@ -94,6 +95,7 @@ function Attention({ task, reload }: { task: TaskDetail; reload: () => void }) {
   const [answers, setAnswers] = useState<Record<number, string>>({});
   const [comment, setComment] = useState("");
   const pending = task.questions.filter((q) => task.pending_questions.includes(q.id));
+  const analysis = useAnalysis(task.status === "awaiting_approval" ? task.id : null, task.updated_at);
 
   if (task.status === "needs_input" && pending.length > 0) {
     return (
@@ -135,6 +137,12 @@ function Attention({ task, reload }: { task: TaskDetail; reload: () => void }) {
       <section className="attention-panel" aria-labelledby="attn-h">
         <h2 id="attn-h">{a.version ? `Approve requirements v${a.version}` : "Approve the requirements change"}</h2>
         {typeof a.summary === "string" && <p>{a.summary}</p>}
+        {analysis && analysis.gaps?.length > 0 && (
+          <div className="approval-gaps">
+            <h3>Documentation gaps found</h3>
+            <Gaps report={analysis} />
+          </div>
+        )}
         {Array.isArray(a.affected) && a.affected.length > 0 && (
           <p className="affected">
             Use cases touched: {a.affected.map((id) => <code key={id}>{id}</code>)}
@@ -473,6 +481,20 @@ function Verify({ task }: { task: TaskDetail }) {
   );
 }
 
+function Delivery({ task }: { task: TaskDetail }) {
+  const [text, setText] = useState<string | null>(null);
+  useEffect(() => {
+    api.get<string>(`/tasks/${task.id}/delivery`).then(setText).catch(() => setText(null));
+  }, [task.id, task.updated_at]);
+  if (!text) return null;
+  return (
+    <details className="brief">
+      <summary>{task.pr_url?.startsWith("http") ? "Pull request description" : "Change description (for the merge or a PR)"}</summary>
+      <pre className="code delivery-text">{text}</pre>
+    </details>
+  );
+}
+
 // ------------------------------------------------------------------- page
 
 export function TaskPage({ id }: { id: string }) {
@@ -536,6 +558,8 @@ export function TaskPage({ id }: { id: string }) {
 
       <Attention task={task} reload={load} />
       <Actions task={task} reload={load} />
+
+      {task.status === "done" && <Delivery task={task} />}
 
       <details className="brief">
         <summary>Task description</summary>

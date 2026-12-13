@@ -94,9 +94,32 @@ class VerifyReport(Artifact):
         return [r for r in self.results if r.status == "FAIL"]
 
 
+class Gap(BaseModel):
+    """Where the documentation and the code disagree, or knowledge is missing."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    kind: Literal["undocumented", "contradiction", "outdated", "incomplete"] = Field(
+        description="undocumented: the code does it, no document says so; contradiction: a "
+        "document says X, the code does Y; outdated: a document describes something the code no "
+        "longer has; incomplete: the requirements can't say it from the code (needs the developer)"
+    )
+    where: str = Field(
+        description="Document path and/or code location, e.g. docs/api.md, app/pay.py:40"
+    )
+    detail: str
+    uc_ref: str | None = None
+    suggestion: str = ""
+
+
+GAP_KINDS = ("contradiction", "outdated", "incomplete", "undocumented")  # most urgent first
+
+
 class AnalystReport(Artifact):
     summary: str = Field(description="What changed in the requirements, in one paragraph")
     rationale: str = Field(default="", description="Why; becomes the CHANGELOG entry text")
+    docs_read: list[str] = Field(default=[], description="Existing documents you compared")
+    gaps: list[Gap] = []
     # Filled in by the engine from the validated YAML, not by the agent:
     version: int = 0
     affected: list[str] = []
