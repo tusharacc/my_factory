@@ -24,7 +24,7 @@ Prerequisites: [uv](https://docs.astral.sh/uv/), git, `gh` and Docker Desktop. T
 ```bash
 factory login claude    # paste a token from `claude setup-token` (stored 0600 in ~/.factory/secrets)
 factory login codex     # imports ~/.codex/auth.json into a Docker volume (--device: log in in a container)
-factory login gemini    # uses GEMINI_API_KEY from your environment (--interactive: OAuth in a container)
+factory login gemini    # stores your API key (from the environment, ~/.gemini/.env or ~/.env, else asks; --paste to type one)
 factory doctor --deep   # Docker, toolchain image, and a one-word prompt to each backend
 ```
 

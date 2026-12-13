@@ -14,7 +14,7 @@ from rich.console import Console
 from factory.containers import credentials as creds
 from factory.containers.docker import Docker, DockerError
 from factory.containers.images import ImageBuilder, ImageError
-from factory.containers.runtime import cred_volume
+from factory.containers.runtime import cred_volume, credentials_env
 from factory.core.config import ConfigError, FactoryConfig, load_config
 from factory.core.db import Database
 from factory.core.models import Task, TaskStatus
@@ -64,6 +64,9 @@ def register_commands(app: typer.Typer) -> None:
         interactive: Annotated[
             bool, typer.Option("--interactive", help="claude/gemini: log in inside a container")
         ] = False,
+        paste: Annotated[
+            bool, typer.Option("--paste", help="gemini: type a key instead of using the one found")
+        ] = False,
         home: HomeOpt = None,
     ) -> None:
         """Give task containers access to an LLM backend (one-time)."""
@@ -85,19 +88,22 @@ def register_commands(app: typer.Typer) -> None:
                 )
                 return
             if backend == "gemini" and not interactive:
-                key = next(
-                    (k for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY") if os.environ.get(k)), None
-                )
-                if key:
+                found = None if paste else creds.host_gemini_key(Path.home())
+                if found:
+                    key, origin = found
+                else:
                     console.print(
-                        f"{OK} {key} is set in your environment; containers get it "
-                        "automatically. Nothing to do."
+                        "Paste a Gemini API key (create one at "
+                        "https://aistudio.google.com/apikey). Input is hidden."
                     )
-                    return
+                    key, origin = getpass.getpass("Gemini API key: "), "what you pasted"
+                path = creds.save_gemini_key(paths, key)
                 console.print(
-                    f"{WARN} No GEMINI_API_KEY in this environment — starting an "
-                    "interactive login instead."
+                    f"{OK} saved the key from {origin} to {path} (owner-only). Containers "
+                    "receive it as GEMINI_API_KEY, also when the factory starts without "
+                    "your shell profile. A key set in the environment still wins."
                 )
+                return
             image = _toolchain(paths, cfg, docker)
             if backend == "codex" and not device:
                 source = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")) / "auth.json"
@@ -153,10 +159,7 @@ def register_commands(app: typer.Typer) -> None:
         except (DockerError, ImageError) as exc:
             console.print(f"{BAD} toolchain image: {exc}")
             raise typer.Exit(1) from exc
-        env = {k: os.environ[k] for k in cfg.runtime.env_passthrough if os.environ.get(k)}
-        token = paths.secrets / "claude.token"
-        if "CLAUDE_CODE_OAUTH_TOKEN" not in env and token.exists():
-            env["CLAUDE_CODE_OAUTH_TOKEN"] = token.read_text().strip()
+        env = credentials_env(paths, cfg)
         for backend in creds.BACKENDS:
             st = creds.status(backend, docker=docker, image=image, paths=paths, cfg=cfg)
             line = f"{OK if st.ok else BAD} {backend}: {st.source}"
