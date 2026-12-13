@@ -57,6 +57,14 @@ class Harness:
 
 
 @pytest.fixture
+def local_repo_elsewhere(tmp_path: Path, gitenv: Path) -> Path:
+    from tests.conftest import make_repo
+
+    (tmp_path / "elsewhere").mkdir()
+    return make_repo(tmp_path / "elsewhere", github=False)
+
+
+@pytest.fixture
 def h(home: FactoryPaths, db: Database, fake_github: FakeGitHub) -> Iterator[Harness]:
     harness = Harness(home, db, fake_github)
     yield harness
@@ -395,3 +403,46 @@ def test_event_stream_ends_when_the_server_stops(h: Harness) -> None:
     with h.client.stream("GET", "/api/events", params={"after": 0}) as r:
         body = "".join(r.iter_text())
     assert body.startswith(": connected")
+
+
+def test_watch_toggle_watcher_status_and_issue_links(
+    h: Harness, gh_repo: Path, local_repo_elsewhere: Path
+) -> None:
+    import threading
+
+    from factory.core.models import GitHubLink
+    from factory.github.watcher import Watcher
+
+    p = h.post("/api/projects", {"path": str(gh_repo)}, code=201)
+    assert p["watched"] is False and p["github"] == "o/r"
+    assert h.post(f"/api/projects/{p['id']}/watch", {"on": True})["watched"] is True
+    local = h.post("/api/projects", {"path": str(local_repo_elsewhere)}, code=201)
+    r = h.client.post(f"/api/projects/{local['id']}/watch", json={"on": True})
+    assert r.status_code == 422 and "no GitHub remote" in r.text
+    assert h.client.post("/api/projects/nope/watch", json={"on": True}).status_code == 404
+    assert h.get("/api/watcher")["running"] is False
+
+    t = h.post("/api/tasks", {"project": p["id"], "text": "Fix it", "start": False}, code=201)
+    assert t["source"] == "dashboard" and t["issue"] is None
+    with h.runner.db.session() as s:
+        s.add(GitHubLink(task_id=t["id"], repo="o/r", issue_number=12))
+    assert h.get(f"/api/tasks/{t['id']}")["issue"] == {
+        "repo": "o/r",
+        "number": 12,
+        "url": "https://github.com/o/r/issues/12",
+    }
+
+    polled = threading.Event()
+
+    class Issues:
+        def open_issues(self, repo: str, label: str) -> list[Any]:
+            polled.set()
+            return []
+
+    watcher = Watcher(h.runner.db, h.runner.paths, Issues())  # type: ignore[arg-type]
+    app = create_app(h.runner.paths, db=h.runner.db, runner=h.runner, github=h.gh, watcher=watcher)
+    with TestClient(app, headers={"X-Factory-Token": h.token}) as client:
+        assert polled.wait(5)
+        status = client.get("/api/watcher").json()
+        assert status["running"] and status["label"] == "factory"
+    assert watcher.on_queued == h.runner.submit

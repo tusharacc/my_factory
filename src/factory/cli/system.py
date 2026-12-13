@@ -215,7 +215,10 @@ def register_commands(app: typer.Typer) -> None:
     def cleanup_cmd(
         all_: Annotated[
             bool,
-            typer.Option("--all", help="Remove every factory container, including running ones."),
+            typer.Option(
+                "--all",
+                help="Remove every factory container, including running ones and egress proxies.",
+            ),
         ] = False,
         workspaces: Annotated[
             bool, typer.Option("--workspaces", help="Also delete clones of done/cancelled tasks.")
@@ -236,6 +239,10 @@ def register_commands(app: typer.Typer) -> None:
                     if all_ or task is None or task.status in finished:
                         docker.remove(name)
                         removed += 1
+                if all_:  # restricted-network proxies; recreated by the next task that needs one
+                    for name in docker.list_containers("factory.egress"):
+                        docker.remove(name)
+                        removed += 1
             console.print(f"{OK} removed {removed} container(s)")
             if workspaces:
                 n = 0
@@ -248,6 +255,39 @@ def register_commands(app: typer.Typer) -> None:
 
 
 __all__ = ["register_commands"]
+
+
+def register_skill(app: typer.Typer) -> None:
+    skill_app = typer.Typer(help="The Claude Code /factory skill.", no_args_is_help=True)
+
+    @skill_app.command("install")
+    def install_cmd(
+        project: Annotated[
+            Path | None,
+            typer.Option(
+                "--project", help="Install into this repo's .claude/ instead of ~/.claude/."
+            ),
+        ] = None,
+    ) -> None:
+        """Install /factory for Claude Code: submit tasks, check status, relay answers."""
+        from factory import skill
+
+        root = (project.expanduser().resolve() / ".claude") if project else Path.home() / ".claude"
+        target = skill.install(root)
+        console.print(f"{OK} installed {target}")
+        console.print(
+            "  In Claude Code (restart it if it's open): /factory <what to build or fix>, "
+            "/factory status"
+        )
+
+    @skill_app.command("show")
+    def show_cmd() -> None:
+        """Print the skill as it would be installed."""
+        from factory import skill
+
+        print(skill.render())
+
+    app.add_typer(skill_app, name="skill")
 
 
 def register_serve(app: typer.Typer) -> None:

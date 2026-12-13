@@ -540,6 +540,9 @@ export function TaskPage({ id }: { id: string }) {
           <Link to="/projects">{task.project}</Link>
           <code>{task.id}</code>
           {task.size && <span className="size">{task.size}</span>}
+          {task.issue && (
+            <a href={task.issue.url} target="_blank" rel="noreferrer">From issue #{task.issue.number}</a>
+          )}
         </p>
         <h1>{task.title}</h1>
         <p className="task-state">

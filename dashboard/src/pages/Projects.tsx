@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, FINISHED, type ImageStatus, type Project, type TaskSummary } from "../api";
+import { api, FINISHED, type ImageStatus, type Project, type TaskSummary, type WatcherStatus } from "../api";
 import { useLive } from "../live";
 import { Link } from "../router";
 import { AnalyzeForm } from "../components/AnalyzeForm";
@@ -20,7 +20,36 @@ function ImageState({ id }: { id: string }) {
   );
 }
 
-function ProjectRow({ p, tasks, reload }: { p: Project; tasks: TaskSummary[]; reload: () => void }) {
+function WatchIssues({ p, label, reload }: { p: Project; label: string; reload: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const toggle = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await api.post(`/projects/${p.id}/watch`, { on: !p.watched });
+      reload();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="watch">
+      <label>
+        <input type="checkbox" checked={p.watched} disabled={busy} onChange={toggle} />
+        Turn GitHub issues labelled <code>{label}</code> into tasks
+      </label>
+      {p.watched && (
+        <p className="muted">The factory replies in those issues as you: questions, requirements to approve, the pull request.</p>
+      )}
+      {error && <p className="form-error" role="alert">{error}</p>}
+    </div>
+  );
+}
+
+function ProjectRow({ p, tasks, reload, label }: { p: Project; tasks: TaskSummary[]; reload: () => void; label: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [confirming, setConfirming] = useState(false);
@@ -46,9 +75,10 @@ function ProjectRow({ p, tasks, reload }: { p: Project; tasks: TaskSummary[]; re
         <code className="project-path">{p.path}</code>
         <p className="project-facts">
           {p.stack.length > 0 && <span>{p.stack.join(", ")}</span>}
-          <span>{p.remote ? `GitHub ${p.remote.replace(/^.*github\.com[:/]/, "").replace(/\.git$/, "")}` : "Local only: delivers to a branch"}</span>
+          <span>{p.github ? `GitHub ${p.github}` : p.remote ? `Remote ${p.remote}` : "Local only: delivers to a branch"}</span>
           <ImageState id={p.id} />
         </p>
+        {p.github && <WatchIssues p={p} label={label} reload={reload} />}
       </div>
       <div className="project-tasks">
         {active.length === 0 && recent.length === 0 && <p className="muted">No tasks yet.</p>}
@@ -92,18 +122,37 @@ function ProjectRow({ p, tasks, reload }: { p: Project; tasks: TaskSummary[]; re
   );
 }
 
+function WatcherLine({ w }: { w: WatcherStatus }) {
+  if (!w.running) {
+    return <p className="watcher-line is-fault">GitHub issues aren't checked: the server was started with --no-watch.</p>;
+  }
+  const every = Math.round(w.poll_seconds / 60);
+  return (
+    <p className={`watcher-line${w.last_error ? " is-fault" : ""}`}>
+      Checks GitHub issues every {every} min{w.last_poll ? `, last ${ago(w.last_poll)}` : ", first check under way"}.
+      {w.last_error && <> Last problem: {w.last_error}</>}
+    </p>
+  );
+}
+
 export function Projects() {
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
   const [path, setPath] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [watcher, setWatcher] = useState<WatcherStatus | null>(null);
 
   const load = useCallback(() => {
-    Promise.all([api.get<Project[]>("/projects"), api.get<TaskSummary[]>("/tasks?limit=200")])
-      .then(([p, t]) => {
+    Promise.all([
+      api.get<Project[]>("/projects"),
+      api.get<TaskSummary[]>("/tasks?limit=200"),
+      api.get<WatcherStatus>("/watcher"),
+    ])
+      .then(([p, t, w]) => {
         setProjects(p);
         setTasks(t);
+        setWatcher(w);
       })
       .catch((e: Error) => setError(e.message));
   }, []);
@@ -129,6 +178,7 @@ export function Projects() {
     <div className="page projects">
       <header className="page-head">
         <h1>Projects</h1>
+        {watcher && projects?.some((p) => p.watched) && <WatcherLine w={watcher} />}
       </header>
       <form className="add-project" onSubmit={add}>
         <label htmlFor="project-path" className="field-label">Add a repository by its path on this machine</label>
@@ -144,7 +194,8 @@ export function Projects() {
       )}
       <ul className="project-list">
         {projects?.map((p) => (
-          <ProjectRow key={p.id} p={p} tasks={tasks.filter((t) => t.project_id === p.id)} reload={load} />
+          <ProjectRow key={p.id} p={p} tasks={tasks.filter((t) => t.project_id === p.id)} reload={load}
+            label={watcher?.label ?? "factory"} />
         ))}
       </ul>
     </div>

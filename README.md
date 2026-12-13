@@ -2,7 +2,7 @@
 
 A local, multi-LLM software factory. You hand it a coding task for any project on your Mac. A pipeline of role-based agents (triage → analyst → spec → implement → review → verify) runs it inside an isolated Docker container, using Claude, Codex, Gemini or a local Ollama model for each role. The result is a reviewed, tested **draft pull request**, plus living requirements (use cases, use-case and sequence diagrams in Excalidraw) that are kept up to date on every iteration.
 
-> **Status: milestone M4 (dashboard).** Every task runs in its own Docker container with the real claude/codex/gemini CLIs and ends in a draft PR. Medium and large tasks first update the project's use cases and Excalidraw diagrams and wait for your approval. `factory serve` opens a live dashboard on http://127.0.0.1:4600 where you can drive all of it. See the [roadmap](#roadmap).
+> **Status: milestone M5 (GitHub issues, Claude Code skill, restricted network).** Every task runs in its own Docker container with the real claude/codex/gemini CLIs and ends in a draft PR. Medium and large tasks first update the project's use cases and Excalidraw diagrams and wait for your approval. `factory serve` opens a live dashboard on http://127.0.0.1:4600 where you can drive all of it, and turns GitHub issues labelled `factory` into tasks for the projects you watch. See the [roadmap](#roadmap).
 
 - Requirements: [`docs/requirements/REQUIREMENTS.md`](docs/requirements/REQUIREMENTS.md)
 - Design: [`docs/design/DESIGN.md`](docs/design/DESIGN.md)
@@ -33,7 +33,10 @@ factory doctor --deep   # Docker, toolchain image, and a one-word prompt to each
 | Command | What it does |
 |---|---|
 | `factory run "<task>"` | Create a task for the repo you're in and run it (`--project <id/name/path>`, `--file task.md`, `--size bug\|small\|medium\|large`, `--no-start`) |
-| `factory serve [--port N] [--open]` | API + live dashboard on http://127.0.0.1:4600 (start tasks, answer, approve, retry, edit requirement diagrams). `./start.sh --serve` builds it first |
+| `factory serve [--port N] [--open] [--no-watch]` | API + live dashboard on http://127.0.0.1:4600 (start tasks, answer, approve, retry, edit requirement diagrams). `./start.sh --serve` builds it first |
+| `factory submit "<task>"` | Queue a task and run it in the background on the server (started if needed); prints its dashboard link. Used by the `/factory` skill |
+| `factory watch [PROJECT] [--off]` / `factory poll` | Turn GitHub issues labelled `factory` into tasks (the server checks every 3 min) / check once now |
+| `factory skill install [--project REPO]` | Install the `/factory` Claude Code skill (`~/.claude/skills/factory/`) |
 | `factory list [-p PROJECT] [-s STATUS]` | Tasks, newest first |
 | `factory status <task>` | Route, every stage (backend, status, duration), pending questions, result |
 | `factory answer <task> "<text>" [-q ID]` | Answer the pending question(s) and resume |
@@ -46,7 +49,7 @@ factory doctor --deep   # Docker, toolchain image, and a one-word prompt to each
 | `factory requirements check\|render [DIR]` | Validate `use-cases.yaml`, or regenerate the Markdown/diagrams after editing it by hand |
 | `factory login <backend>` / `doctor [--deep]` | Connect an LLM backend for containers / check everything |
 | `factory image build [PROJECT]` | Build (or confirm up to date) a project's image |
-| `factory cleanup [--all] [--workspaces]` | Remove containers kept after failures (and finished clones) |
+| `factory cleanup [--all] [--workspaces]` | Remove containers kept after failures (and finished clones; `--all` also the egress proxies) |
 | `factory init`, `config show/validate`, `db upgrade/status` | Setup and inspection |
 
 Task IDs can be shortened to any unique part (e.g. `a3f9`). All commands accept `--home DIR` (or `FACTORY_HOME`).
@@ -83,6 +86,12 @@ docs/requirements/
 Use-case IDs are never reused: removed behaviour is `status: retired` (shown grey and dashed). You can rearrange or restyle the diagrams in Excalidraw and add your own notes. The next regeneration keeps those edits; new elements are placed in free space. Start a project's requirements with `factory analyze`.
 
 **Existing apps.** `factory analyze` (or *Document requirements…* on the Projects page) reads the code **and** the repo's documentation (README, `docs/`, ADRs, OpenAPI specs) and reports the gaps at the approval step and in the PR: behaviour no document describes (it is now written up as use cases), documents that contradict the code or describe removed features, and open questions only you can answer. It never edits your documents. For a large app, run it per area: `factory analyze --focus "billing"`.
+
+**GitHub issues.** `factory watch` a project (or tick the box on the Projects page) and keep `factory serve` running. Every open issue labelled `factory` becomes a task, and the factory talks to you in the issue: it comments when it picks the issue up, asks its questions there (your next comment is the answer), posts the requirements for approval (reply `/approve` or `/changes <what to change>`), and links the draft PR, which closes the issue when merged. Only comments from people with write access count. Images in the issue are handed to the agents. Removing the label before work starts cancels the task; once the PR is merged or closed, the task's workspace is cleaned up. Comments are posted with your `gh` login.
+
+**Claude Code.** After `factory skill install`, type `/factory <what to build or fix>` in Claude Code in any repo. The task goes to the factory and you get its id and dashboard link; `/factory status` reports on it, and Claude passes on your answers and approvals.
+
+**Restricted network.** With `network: {mode: restricted, allow: [api.stripe.com]}` in `.factory.yaml`, task containers can reach only the LLM APIs, the package registries and the hosts you list (and their subdomains), through a per-project proxy. Everything else is refused.
 
 Customize an agent by copying `src/factory/agents/<role>.md` to `<repo>/.factory/agents/` or `~/.factory/agents/`.
 
@@ -159,5 +168,5 @@ Dry-run the CLI without LLMs: `FACTORY_FAKE_SCRIPT=script.yaml factory run …` 
 | **M2** ✅ | Containers: per-project images, per-task containers, credential volumes, `factory login`, `factory doctor` |
 | **M3** ✅ | Living requirements: use-case YAML, Excalidraw layout engines, Analyst stage, approval gate, `factory analyze` |
 | **M4** ✅ | Server + dashboard (FastAPI, SSE, React, Excalidraw editor): `factory serve` |
-| M5 | GitHub issue intake, comments/answers, `/factory` Claude Code skill, restricted network |
+| **M5** ✅ | GitHub issue intake, comments/answers, `/factory` Claude Code skill, restricted network |
 | M6 | Learning, metering caps/fallbacks/stats, local (code-assistant/Ollama) backend, launchd |

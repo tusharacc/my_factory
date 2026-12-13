@@ -104,6 +104,8 @@ export interface TaskSummary {
   current_stage: string | null;
   branch: string | null;
   pr_url: string | null;
+  source: string;
+  issue: { repo: string; number: number; url: string } | null;
   route: string[];
   created_at: string;
   updated_at: string;
@@ -143,7 +145,16 @@ export interface Project {
   remote: string | null;
   default_branch: string | null;
   watched: boolean;
+  github: string | null;
   stack: string[];
+}
+
+export interface WatcherStatus {
+  running: boolean;
+  label: string;
+  poll_seconds: number;
+  last_poll: string | null;
+  last_error: string | null;
 }
 
 export interface ImageStatus {

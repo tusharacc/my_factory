@@ -39,6 +39,8 @@ uv run mypy
 - Coverage: ≥ 80% overall, ≥ 90% for new orchestration code.
 - Branches: `feature/m<N>-<name>`; Conventional Commits (`feat(scope): …`).
 
+- GitHub (M5): watcher scenarios in `tests/integration/test_watcher.py` (`FakeIssues`, server `Harness`; poll twice so progress comments appear). `GhIssues` is tested by replacing `subprocess.run`. Watching is opt-in (`set_watched`). Never run the watcher against a real repo without the user's go-ahead: it comments as the user.
+- Restricted network: `containers/network.py`; tested with the fake docker binary; live checks use the toolchain image (no curl: use node).
 - Server tests: `tests/integration/test_server.py` (TestClient + `TaskRunner` with a fake-backend engine factory; `runner.wait_idle()`). Dashboard: `cd dashboard && npm run build` (type-checks). Screenshots without the Chrome extension: headless Chrome via DevTools (`--virtual-time-budget` hangs on the open SSE stream).
 - Task actions shared by CLI and server live in `pipeline/actions.py` / `core/tasks.py`, not in the CLI.
 

@@ -167,6 +167,7 @@ export function Floor() {
                   <span className="board-sub">
                     <span>{t.project}</span>
                     <code>{t.id}</code>
+                    {t.issue && <span>issue #{t.issue.number}</span>}
                   </span>
                 </span>
                 <span className="board-track-cell" role="cell">

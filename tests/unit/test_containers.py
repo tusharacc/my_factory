@@ -524,3 +524,75 @@ def test_credentials_env_prefers_the_environment(
     monkeypatch.delenv("GEMINI_API_KEY")
     monkeypatch.setenv("GOOGLE_API_KEY", "g")
     assert credentials_env(home, cfg) == {"GOOGLE_API_KEY": "g", "CLAUDE_CODE_OAUTH_TOKEN": "tok"}
+
+
+# ------------------------------------------------------------ restricted network
+
+
+def test_allow_list_and_filter() -> None:
+    from factory.containers.network import NetworkError, allow_list, filter_rules
+
+    cfg = FactoryConfig.model_validate(
+        {"network": {"mode": "restricted", "allow": ["API.Stripe.com.", "*.sentry.io", "pypi.org"]}}
+    )
+    hosts = allow_list(cfg)
+    assert "anthropic.com" in hosts and "registry.npmjs.org" in hosts
+    assert hosts[-2:] == ["api.stripe.com", "sentry.io"] and hosts.count("pypi.org") == 1
+    rules = filter_rules(["api.stripe.com"])
+    assert rules == "(^|\\.)api\\.stripe\\.com$\n"
+    import re
+
+    rx = re.compile(rules.strip())
+    assert rx.search("api.stripe.com") and rx.search("eu.api.stripe.com")
+    assert not rx.search("api.stripe.com.evil.io") and not rx.search("xapi.stripe.com")
+    for bad in ("https://x.com", "x.com/path", "localhost", "1.2.3.4:80"):
+        with pytest.raises(NetworkError, match="not a host name"):
+            allow_list(FactoryConfig.model_validate({"network": {"allow": [bad]}}))
+
+
+def test_restricted_container_uses_the_egress_proxy(
+    env: TaskEnv, home: FactoryPaths, fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home.ensure()
+    for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(k, raising=False)
+    env.cfg = FactoryConfig.model_validate(
+        {"network": {"mode": "restricted", "allow": ["api.stripe.com"]}}
+    )
+    fake_docker.rule("network inspect", 1)  # first time: no network
+    fake_docker.rule("inspect -f", 1)  # no proxy container
+    fake_docker.rule("container inspect", 1)
+    fake_docker.rule("image inspect", 0)
+    ex = ContainerRuntime(home, fake_docker.docker).prepare(env)
+    assert isinstance(ex, DockerExecutor)
+    assert ex.env["HTTPS_PROXY"] == "http://factory-egress-p1:8888"
+    assert ex.env["npm_config_https_proxy"] == ex.env["https_proxy"] == ex.env["HTTPS_PROXY"]
+    calls = [" ".join(c) for c in fake_docker.calls()]
+    assert any(c.startswith("network create --internal") and "factory-net-p1" in c for c in calls)
+    proxy = next(c for c in calls if c.startswith("create --name factory-egress-p1"))
+    assert "--read-only" in proxy and "--cap-drop ALL" in proxy and "factory/egress:1" in proxy
+    assert "network connect factory-net-p1 factory-egress-p1" in calls
+    task = next(c for c in calls if c.startswith("create --name factory-t-1"))
+    assert "--network factory-net-p1" in task
+    conf = home.home / "egress" / "p1"
+    assert "FilterDefaultDeny Yes" in (conf / "tinyproxy.conf").read_text()
+    assert "api\\.stripe\\.com" in (conf / "filter").read_text()
+    assert "HTTPS_PROXY" not in " ".join(task.split())  # proxy vars go to exec, not argv
+
+
+def test_egress_proxy_recreated_when_allow_list_changes(
+    home: FactoryPaths, fake_docker: FakeDocker
+) -> None:
+    from factory.containers.network import Egress
+
+    home.ensure()
+    cfg = FactoryConfig.model_validate({"network": {"mode": "restricted"}})
+    fake_docker.rule("network inspect", 0)
+    fake_docker.rule("image inspect", 1)  # proxy image must be built
+    fake_docker.rule("inspect -f", 0, "old-digest\n")
+    fake_docker.rule("container inspect", 1)
+    Egress(home, fake_docker.docker).ensure("p1", cfg)
+    calls = [" ".join(c) for c in fake_docker.calls()]
+    assert any(c.startswith("build ") and "factory/egress:1" in c for c in calls)
+    assert "rm -f factory-egress-p1" in calls
+    assert not any(c.startswith("network create") for c in calls)

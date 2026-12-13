@@ -381,7 +381,7 @@ def create_app(
             "running": watcher is not None,
             "label": cfg.github.label,
             "poll_seconds": cfg.github.poll_seconds,
-            "last_poll": watcher.last_poll if watcher else None,
+            "last_poll": watcher.last_poll if watcher else None,  # ISO 8601 with +00:00
             "last_error": watcher.last_error if watcher else None,
         }
 
