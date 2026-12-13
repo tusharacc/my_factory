@@ -245,3 +245,32 @@ def register_commands(app: typer.Typer) -> None:
 
 
 __all__ = ["register_commands"]
+
+
+def register_serve(app: typer.Typer) -> None:
+    @app.command("serve")
+    def serve_cmd(
+        port: Annotated[
+            int | None, typer.Option("--port", help="Default: server.port (4600).")
+        ] = None,
+        open_browser: Annotated[bool, typer.Option("--open", help="Open the dashboard.")] = False,
+        home: HomeOpt = None,
+    ) -> None:
+        """Run the factory server: API + live dashboard on http://127.0.0.1:<port>."""
+        import threading
+        import webbrowser
+
+        import uvicorn
+
+        from factory.server.app import create_app, static_dir
+
+        paths, cfg = _setup(home)
+        port = port or cfg.server.port
+        app_ = create_app(paths)
+        url = f"http://127.0.0.1:{port}/"
+        console.print(f"Factory dashboard: [bold]{url}[/bold]  (Ctrl-C to stop)")
+        if not (static_dir() / "index.html").exists():
+            console.print(f"{WARN} dashboard not built: run ./start.sh (needs Node 20)")
+        if open_browser:
+            threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+        uvicorn.run(app_, host="127.0.0.1", port=port, log_level="warning")

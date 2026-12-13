@@ -158,6 +158,13 @@ class ImageBuilder:
     docker: Docker
     build_root: Path  # ~/.factory/images
 
+    @staticmethod
+    def project_tag(project_id: str, repo: Path, cfg: FactoryConfig, stack: list[str]) -> str:
+        """The tag the project's image has for its current inputs (nothing is built)."""
+        spec = resolve_base(repo, cfg, stack)
+        digest = _hash(TOOLCHAIN_REV, spec.fingerprint(), cfg.runtime.toolchain.model_dump_json())
+        return f"factory/{project_id}:{digest}"
+
     def project_image(
         self,
         project_id: str,
@@ -169,8 +176,8 @@ class ImageBuilder:
         """Return the tag of the project's image, building it when its inputs changed."""
         spec = resolve_base(repo, cfg, stack)
         tc = cfg.runtime.toolchain
-        digest = _hash(TOOLCHAIN_REV, spec.fingerprint(), tc.model_dump_json())
-        tag = f"factory/{project_id}:{digest}"
+        tag = self.project_tag(project_id, repo, cfg, stack)
+        digest = tag.rsplit(":", 1)[1]
         if self.docker.image_exists(tag):
             return tag
         base_ref = spec.image or ""

@@ -4,10 +4,10 @@
 #   ./start.sh            install deps, initialise ~/.factory, run checks, show CLI help
 #   ./start.sh --no-test  skip the test suite
 #   ./start.sh --global   also install the `factory` command system-wide (uv tool; re-run after updates)
+#   ./start.sh --serve    finish by starting the server + dashboard on http://127.0.0.1:4600
 #
 # Follows ~/templates/start.sh (clean → install → build → start), adapted to this
-# uv-managed Python project. The server (port 4600) arrives in milestone M4;
-# its port is already freed here so later runs start clean.
+# uv-managed Python project with a React dashboard (dashboard/, built into the package).
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -17,12 +17,13 @@ ok()   { echo -e "${GREEN}✓${NC} $*"; }
 info() { echo -e "${YELLOW}•${NC} $*"; }
 fail() { echo -e "${RED}✗${NC} $*" >&2; exit 1; }
 
-RUN_TESTS=1; GLOBAL=0
+RUN_TESTS=1; GLOBAL=0; SERVE=0
 for arg in "$@"; do
   case "$arg" in
     --no-test) RUN_TESTS=0 ;;
     --global)  GLOBAL=1 ;;
-    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+    --serve)   SERVE=1 ;;
+    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
     *) fail "unknown option: $arg" ;;
   esac
 done
@@ -52,6 +53,15 @@ unhide_pth
 FACTORY=bin/factory  # wrapper: independent of the hidden .pth issue
 ok "Dependencies installed (.venv)"
 
+# The dashboard (served by `factory serve`); needs Node 20+. Skipped if Node is missing.
+if command -v npm >/dev/null; then
+  (cd dashboard && { [ -d node_modules ] && [ node_modules -nt package-lock.json ] || npm ci --no-fund --no-audit --silent; } \
+    && npm run build --silent >/dev/null)
+  ok "Dashboard built (src/factory/server/static)"
+else
+  info "npm not found: the dashboard is not built (install Node 20+); the API still works"
+fi
+
 if [ "$GLOBAL" = 1 ]; then
   # Non-editable on purpose: it needs no .pth file, so the macOS hidden-flag issue can't break it.
   uv tool install . --reinstall --quiet
@@ -73,4 +83,7 @@ fi
 # 6. Start
 echo
 unhide_pth
+if [ "$SERVE" = 1 ]; then
+  exec "$FACTORY" serve --port "$PORT" --open
+fi
 "$FACTORY" --help

@@ -219,3 +219,14 @@ def _full_context() -> dict[str, object]:
             "summary": "changed UC-001",
         },
     }
+
+
+def test_error_detail_skips_json_closers() -> None:
+    from factory.pipeline.engine import error_detail
+
+    out = '{\n  "error": {\n    "message": "Please set an Auth method",\n    "code": 41\n  }\n}\n'
+    assert error_detail(out) == "Please set an Auth method"
+    assert error_detail("boom\nError: token expired\n") == "token expired"
+    assert error_detail("Traceback\nValueError boom\n") == "ValueError boom"
+    assert error_detail("}\n") == ""
+    assert error_detail("") == ""

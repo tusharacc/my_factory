@@ -2,7 +2,7 @@
 
 A local, multi-LLM software factory. You hand it a coding task for any project on your Mac. A pipeline of role-based agents (triage → analyst → spec → implement → review → verify) runs it inside an isolated Docker container, using Claude, Codex, Gemini or a local Ollama model for each role. The result is a reviewed, tested **draft pull request**, plus living requirements (use cases, use-case and sequence diagrams in Excalidraw) that are kept up to date on every iteration.
 
-> **Status: milestone M3 (living requirements).** Every task runs in its own Docker container with the real claude/codex/gemini CLIs and ends in a draft PR. Medium and large tasks first update the project's use cases and Excalidraw diagrams and wait for your approval. See the [roadmap](#roadmap).
+> **Status: milestone M4 (dashboard).** Every task runs in its own Docker container with the real claude/codex/gemini CLIs and ends in a draft PR. Medium and large tasks first update the project's use cases and Excalidraw diagrams and wait for your approval. `factory serve` opens a live dashboard on http://127.0.0.1:4600 where you can drive all of it. See the [roadmap](#roadmap).
 
 - Requirements: [`docs/requirements/REQUIREMENTS.md`](docs/requirements/REQUIREMENTS.md)
 - Design: [`docs/design/DESIGN.md`](docs/design/DESIGN.md)
@@ -33,6 +33,7 @@ factory doctor --deep   # Docker, toolchain image, and a one-word prompt to each
 | Command | What it does |
 |---|---|
 | `factory run "<task>"` | Create a task for the repo you're in and run it (`--project <id/name/path>`, `--file task.md`, `--size bug\|small\|medium\|large`, `--no-start`) |
+| `factory serve [--port N] [--open]` | API + live dashboard on http://127.0.0.1:4600 (start tasks, answer, approve, retry, edit requirement diagrams). `./start.sh --serve` builds it first |
 | `factory list [-p PROJECT] [-s STATUS]` | Tasks, newest first |
 | `factory status <task>` | Route, every stage (backend, status, duration), pending questions, result |
 | `factory answer <task> "<text>" [-q ID]` | Answer the pending question(s) and resume |
@@ -58,7 +59,7 @@ During development, run the CLI as `bin/factory …` (a wrapper that works even 
 triage ─► [analyst]¹ ─► [spec]² ─► implement ─► review ⇄ fix (≤3) ─► verify ⇄ fix (≤3) ─► deliver
 ```
 - **Triage** checks clarity (may ask you questions) and picks the route by size: `bug` → implement…; ¹`small` runs the Analyst when behaviour changes; ²`medium/large` run the Analyst, the **approval gate** and **spec**.
-- **Analyst** (living requirements): updates `docs/requirements/use-cases.yaml` (it edits nothing else). The factory then validates it, bumps the version and records history, and generates everything else (see below). For medium/large tasks the task stops in `awaiting_approval`: read `README.md` and `use-cases/*.md`, open `diagrams/*.excalidraw` (at excalidraw.com, or the dashboard in M4), then run `factory approve <task>` or `factory revise <task> "what to change"`. Affected use cases and their acceptance criteria flow into spec, implement, review and verify, and the PR lists them.
+- **Analyst** (living requirements): updates `docs/requirements/use-cases.yaml` (it edits nothing else). The factory then validates it, bumps the version and records history, and generates everything else (see below). For medium/large tasks the task stops in `awaiting_approval`: read `README.md` and `use-cases/*.md`, open `diagrams/*.excalidraw` (in the dashboard's Requirements page, or at excalidraw.com), then run `factory approve <task>` or `factory revise <task> "what to change"`. Affected use cases and their acceptance criteria flow into spec, implement, review and verify, and the PR lists them.
 - Each task works in an **isolated clone** at `~/.factory/workspaces/<task>` on branch `factory/<task>-<slug>`, based on the GitHub default branch. Your checkout is never touched.
 - Every stage's output is a JSON artifact validated against a schema; one corrective retry, then the role's **fallback backend** (auth/rate-limit errors fall back immediately; daily caps are enforced).
 - Review must use a different model than implement. Read-only stages that modify files are reverted.
@@ -155,6 +156,6 @@ Dry-run the CLI without LLMs: `FACTORY_FAKE_SCRIPT=script.yaml factory run …` 
 | **M1** ✅ | Core pipeline on host: projects, tasks, isolated clones, engine, claude/codex/gemini adapters, draft PR delivery |
 | **M2** ✅ | Containers: per-project images, per-task containers, credential volumes, `factory login`, `factory doctor` |
 | **M3** ✅ | Living requirements: use-case YAML, Excalidraw layout engines, Analyst stage, approval gate, `factory analyze` |
-| M4 | Server + dashboard (FastAPI, SSE, React, Excalidraw editor) |
+| **M4** ✅ | Server + dashboard (FastAPI, SSE, React, Excalidraw editor): `factory serve` |
 | M5 | GitHub issue intake, comments/answers, `/factory` Claude Code skill, restricted network |
 | M6 | Learning, metering caps/fallbacks/stats, local (code-assistant/Ollama) backend, launchd |
