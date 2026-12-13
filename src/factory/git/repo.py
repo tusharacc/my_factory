@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -197,8 +198,12 @@ def create_workspace(
     The user's own repository is never modified.
     """
     if dest.exists() and (dest / ".git").exists():
-        ws = Workspace(dest)
-        return ws, _base_ref(ws, default)
+        if _has_commit(dest):
+            ws = Workspace(dest)
+            return ws, _base_ref(ws, default)
+        # an unfinished clone from an earlier attempt (e.g. one that timed out): it has no
+        # commits, so nothing can be lost by starting over
+        shutil.rmtree(dest)
     offline = cloud_only_files(project_path)
     if offline:
         raise GitError(
@@ -208,6 +213,29 @@ def create_workspace(
             "then retry."
         )
     dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        return _clone(project_path, dest, branch, default, github_url)
+    except BaseException:
+        shutil.rmtree(dest, ignore_errors=True)  # never leave a half-made workspace behind
+        raise
+
+
+def _has_commit(path: Path) -> bool:
+    return (
+        subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", "HEAD"],
+            cwd=path,
+            capture_output=True,
+            timeout=30,
+            check=False,
+        ).returncode
+        == 0
+    )
+
+
+def _clone(
+    project_path: Path, dest: Path, branch: str, default: str, github_url: str | None
+) -> tuple[Workspace, str]:
     git(
         "clone",
         "--quiet",
