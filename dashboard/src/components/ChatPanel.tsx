@@ -1,0 +1,248 @@
+// Project chat (design §19.2): conversations on the left, the thread and composer on the right.
+import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { api, type Chat, type ChatMessage } from "../api";
+import { useEventStream, useLive } from "../live";
+import { navigate } from "../router";
+import { ago } from "../stations";
+import { Markdown } from "./Markdown";
+
+const SUGGESTIONS = [
+  "What does this project do, and where does its main flow start?",
+  "How is the code organised? Give me a map of the main modules.",
+  "Which parts are tested, and how do I run the tests?",
+];
+
+function Message({ m }: { m: ChatMessage }) {
+  if (m.role === "user") {
+    return (
+      <li className="chat-msg is-user">
+        <span className="chat-who">You</span>
+        <p className="chat-question">{m.text}</p>
+      </li>
+    );
+  }
+  if (m.role === "error") {
+    return (
+      <li className="chat-msg is-error" role="alert">
+        <span className="chat-who">No answer</span>
+        <p className="brief-text">{m.text}</p>
+      </li>
+    );
+  }
+  return (
+    <li className="chat-msg is-answer">
+      <Markdown text={m.text} />
+      <p className="chat-meta">
+        {m.backend}
+        {m.seconds != null && <> · {Math.round(m.seconds)} s</>}
+        {m.commit && <> · read at <code>{m.commit.slice(0, 10)}</code></>}
+      </p>
+    </li>
+  );
+}
+
+function Thread({ chatId, onChanged }: { chatId: string; onChanged: (gone?: boolean) => void }) {
+  const [chat, setChat] = useState<Chat | null>(null);
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState<string | null>(null);
+  const [writer, setWriter] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [renaming, setRenaming] = useState(false);
+  const [title, setTitle] = useState("");
+  const [confirming, setConfirming] = useState(false);
+  const end = useRef<HTMLDivElement>(null);
+
+  const load = useCallback(() => {
+    api.get<Chat>(`/chats/${chatId}`)
+      .then((c) => {
+        setChat(c);
+        if (!c.pending) {
+          setSending(null);
+          setWriter(null);
+        }
+      })
+      .catch((e: Error) => setError(e.message));
+  }, [chatId]);
+  useEffect(() => {
+    setChat(null);
+    setError("");
+    setRenaming(false);
+    setConfirming(false);
+    load();
+  }, [load]);
+  useLive(load, (e) => e.type.startsWith("chat.") && e.payload.chat_id === chatId, [chatId]);
+  useEventStream((e) => setWriter(String(e.payload.backend ?? "")),
+    (e) => e.type === "chat.writing" && e.payload.chat_id === chatId, [chatId]);
+
+  const messages = chat?.messages ?? [];
+  const pending = Boolean(chat?.pending || sending);
+  useEffect(() => end.current?.scrollIntoView({ block: "end" }), [messages.length, pending]);
+
+  const send = async (question: string) => {
+    const q = question.trim();
+    if (!q || pending) return;
+    setError("");
+    setSending(q);
+    setText("");
+    try {
+      await api.post(`/chats/${chatId}/messages`, { text: q });
+      onChanged();
+    } catch (e) {
+      setSending(null);
+      setText(q);
+      setError((e as Error).message);
+    }
+  };
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void send(text);
+  };
+  const keys = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void send(text);
+    }
+  };
+  const rename = async (e: FormEvent) => {
+    e.preventDefault();
+    try {
+      await api.patch(`/chats/${chatId}`, { title });
+      setRenaming(false);
+      load();
+      onChanged();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+  const remove = async () => {
+    try {
+      await api.del(`/chats/${chatId}`);
+      onChanged(true);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const last = messages.at(-1);
+  const echoed = last?.role === "user" && last.text === sending;
+  const shown = sending && !echoed
+    ? [...messages, { id: -1, role: "user", text: sending } as ChatMessage]
+    : messages;
+
+  return (
+    <section className="chat-thread" aria-label="Conversation">
+      <header className="chat-thread-head">
+        {renaming ? (
+          <form className="inline" onSubmit={rename}>
+            <input value={title} onChange={(e) => setTitle(e.target.value)} aria-label="Conversation title" autoFocus />
+            <button className="button is-small is-primary" disabled={!title.trim()}>Save</button>
+            <button type="button" className="button is-small is-quiet" onClick={() => setRenaming(false)}>Cancel</button>
+          </form>
+        ) : (
+          <>
+            <h2>{chat?.title ?? "…"}</h2>
+            <span className="chat-thread-actions">
+              <button className="button is-small is-quiet" disabled={!chat}
+                onClick={() => { setTitle(chat?.title ?? ""); setRenaming(true); }}>Rename</button>
+              {confirming ? (
+                <span className="confirm">
+                  Delete this conversation?
+                  <button className="button is-small is-fault" onClick={remove}>Delete</button>
+                  <button className="button is-small is-quiet" onClick={() => setConfirming(false)}>Keep</button>
+                </span>
+              ) : (
+                <button className="button is-small is-quiet" disabled={pending} onClick={() => setConfirming(true)}>Delete…</button>
+              )}
+            </span>
+          </>
+        )}
+      </header>
+      <ol className="chat-messages" aria-live="polite">
+        {chat && shown.length === 0 && (
+          <li className="chat-start">
+            <p>Ask anything about this project. Answers come from the code on its default branch, with
+              file and line references. Nothing is changed.</p>
+            <div className="chat-suggestions">
+              {SUGGESTIONS.map((s) => (
+                <button key={s} className="button" onClick={() => void send(s)}>{s}</button>
+              ))}
+            </div>
+          </li>
+        )}
+        {shown.map((m) => <Message key={m.id} m={m} />)}
+        {pending && (
+          <li className="chat-msg is-writing" role="status">
+            <span className="pulse" aria-hidden="true" />
+            {writer ? `${writer} is reading the code…` : "Preparing a read-only copy of the code…"}
+          </li>
+        )}
+      </ol>
+      <div ref={end} />
+      <form className="chat-composer" onSubmit={submit}>
+        <label htmlFor="chat-input" className="sr-only">Your question</label>
+        <textarea id="chat-input" value={text} rows={3} onChange={(e) => setText(e.target.value)}
+          onKeyDown={keys} placeholder="Ask about this project… (Enter sends, Shift+Enter for a new line)" />
+        <button className="button is-primary" disabled={pending || !text.trim()}>Ask</button>
+      </form>
+      {error && <p className="form-error" role="alert">{error}</p>}
+    </section>
+  );
+}
+
+export function ChatPanel({ project, selected }: { project: string; selected: string | null }) {
+  const [chats, setChats] = useState<Chat[] | null>(null);
+  const [error, setError] = useState("");
+
+  const select = useCallback((id: string | null) => {
+    navigate(`/projects/${project}?tab=chat${id ? `&chat=${id}` : ""}`);
+  }, [project]);
+  const load = useCallback(() => {
+    api.get<Chat[]>(`/projects/${project}/chats`).then(setChats).catch((e: Error) => setError(e.message));
+  }, [project]);
+  useEffect(load, [load]);
+  useLive(load, (e) => e.type.startsWith("chat.") && e.payload.project_id === project, [project]);
+
+  const current = selected ?? chats?.[0]?.id ?? null;
+  const create = async () => {
+    try {
+      const c = await api.post<Chat>(`/projects/${project}/chats`, {});
+      load();
+      select(c.id);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  useEffect(() => {
+    // first visit: open a conversation straight away
+    if (chats && chats.length === 0 && !selected) void create();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chats]);
+
+  return (
+    <div className="chat">
+      <nav className="chat-list" aria-label="Conversations">
+        <button className="button is-primary" onClick={create}>New conversation</button>
+        <ul>
+          {chats?.map((c) => (
+            <li key={c.id}>
+              <button className={c.id === current ? "is-active" : ""} aria-current={c.id === current}
+                onClick={() => select(c.id)}>
+                <span className="chat-list-title">{c.title}</span>
+                <span className="muted">
+                  {c.pending ? "answering…" : `${Math.ceil(c.messages_count / 2)} question${c.messages_count > 2 ? "s" : ""}`}
+                  {" · "}{ago(c.updated_at)}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        {error && <p className="form-error" role="alert">{error}</p>}
+      </nav>
+      {current ? (
+        <Thread key={current} chatId={current} onChanged={(gone?: boolean) => { load(); if (gone) select(null); }} />
+      ) : (
+        <p className="empty">Opening a conversation…</p>
+      )}
+    </div>
+  );
+}

@@ -10,6 +10,8 @@ from rich.console import Console
 
 from factory import __version__
 from factory.cli import system, work
+from factory.cli.chat import register_chat
+from factory.cli.ext import register_ext
 from factory.cli.requirements import req_app
 from factory.core.config import ConfigError, dump_yaml, load_config, write_default_config
 from factory.core.db import Database, current_revision, head_revision
@@ -147,6 +149,8 @@ system.register_serve(app)
 system.register_skill(app)
 system.register_service(app)
 system.register_stats(app)
+register_chat(app)
+register_ext(app)
 app.add_typer(req_app, name="requirements")
 
 

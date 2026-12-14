@@ -7,6 +7,7 @@ import { Projects } from "./pages/Projects";
 import { TaskPage } from "./pages/Task";
 import { RequirementsPage } from "./pages/Requirements";
 import { StatsPage } from "./pages/Stats";
+import { ProjectPage } from "./pages/Project";
 
 function Rail({ path }: { path: string }) {
   const connected = useConnected();
@@ -77,7 +78,9 @@ export function App() {
   let page;
   const task = path.match(/^\/tasks\/([^/]+)/);
   const req = path.match(/^\/requirements(?:\/([^/]+))?/);
+  const proj = path.match(/^\/projects\/([^/]+)/);
   if (task) page = <TaskPage id={decodeURIComponent(task[1])} />;
+  else if (proj) page = <ProjectPage id={decodeURIComponent(proj[1])} query={query} />;
   else if (path.startsWith("/projects")) page = <Projects />;
   else if (path.startsWith("/stats")) page = <StatsPage />;
   else if (req) page = <RequirementsPage project={req[1] ? decodeURIComponent(req[1]) : null} query={query} />;

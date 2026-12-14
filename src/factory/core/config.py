@@ -39,6 +39,7 @@ class Role(StrEnum):
     REVIEW = "review"
     VERIFY = "verify"
     FOREMAN = "foreman"
+    CHAT = "chat"  # project chat and on-demand helpers (M7); not a pipeline stage
 
 
 class TaskSize(StrEnum):
@@ -65,6 +66,7 @@ class ContainerLimits(_Model):
 
 class LimitsConfig(_Model):
     max_concurrent_tasks: int = Field(default=2, ge=1, le=16)
+    max_concurrent_chats: int = Field(default=2, ge=1, le=8)
     container: ContainerLimits = ContainerLimits()
 
 
@@ -145,6 +147,22 @@ class LearningConfig(_Model):
     memory_max_chars: int = Field(default=8000, ge=1000)
 
 
+class ChatConfig(_Model):
+    """Project chat (design §19.2)."""
+
+    history_turns: int = Field(default=6, ge=0, le=50)  # earlier question/answer pairs sent
+    history_max_chars: int = Field(default=12000, ge=1000)
+    timeout_s: int = Field(default=300, ge=30, le=3600)
+    idle_minutes: int = Field(default=15, ge=1)  # stop the chat container after this
+
+
+class ExtensionConfig(_Model):
+    """One optional extension (design §19.3). ``settings`` is validated by the extension."""
+
+    enabled: bool = False
+    settings: dict[str, Any] = {}
+
+
 def _default_backends() -> dict[Backend, BackendConfig]:
     return {
         Backend.CLAUDE: BackendConfig(),
@@ -168,6 +186,7 @@ def _default_roles() -> dict[Role, RoleConfig]:
         Role.REVIEW: RoleConfig(backend=b.GEMINI, fallback=b.CLAUDE, second_opinion=b.CLAUDE),
         Role.VERIFY: RoleConfig(backend=b.CLAUDE, fallback=b.CODEX),
         Role.FOREMAN: RoleConfig(backend=b.CLAUDE, fallback=b.GEMINI),
+        Role.CHAT: RoleConfig(backend=b.CLAUDE, fallback=b.CODEX),
     }
 
 
@@ -188,6 +207,8 @@ class FactoryConfig(_Model):
     branch_prefix: str = Field(default="factory/", pattern=r"^[A-Za-z0-9._/-]+/$")
     requirements: RequirementsConfig = RequirementsConfig()
     learning: LearningConfig = LearningConfig()
+    chat: ChatConfig = ChatConfig()
+    extensions: dict[str, ExtensionConfig] = {}  # machine-wide; see factory.extensions
 
     @model_validator(mode="after")
     def _check_roles(self) -> FactoryConfig:
@@ -214,6 +235,7 @@ PROJECT_KEYS = frozenset(
         "branch_prefix",
         "requirements",
         "learning",
+        "chat",
         "limits",
         "backends",
         "runtime",
@@ -269,11 +291,11 @@ def _check_project_keys(data: dict[str, Any], source: Path) -> None:
             + "\n".join(f"  {k}: not allowed in a project file" for k in unknown)
         )
     limits = data.get("limits")
-    if isinstance(limits, dict) and "max_concurrent_tasks" in limits:
-        raise ConfigError(
-            f"{source}: invalid configuration\n"
-            "  limits.max_concurrent_tasks: not allowed in a project file"
-        )
+    for key in ("max_concurrent_tasks", "max_concurrent_chats"):
+        if isinstance(limits, dict) and key in limits:
+            raise ConfigError(
+                f"{source}: invalid configuration\n  limits.{key}: not allowed in a project file"
+            )
 
 
 def load_config(

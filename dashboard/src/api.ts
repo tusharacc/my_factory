@@ -50,6 +50,7 @@ export const api = {
   get: <T>(path: string) => call<T>("GET", path),
   post: <T>(path: string, body: unknown = {}) => call<T>("POST", path, body),
   put: <T>(path: string, body: unknown) => call<T>("PUT", path, body),
+  patch: <T>(path: string, body: unknown) => call<T>("PATCH", path, body),
   del: <T>(path: string) => call<T>("DELETE", path),
 };
 
@@ -303,4 +304,66 @@ export interface AnalystReport {
   version: number;
   affected: string[];
   diff_summary: string;
+}
+
+// --------------------------------------------------------------- chat (M7)
+
+export interface ChatMessage {
+  id: number;
+  chat_id: string;
+  role: "user" | "assistant" | "error";
+  text: string;
+  backend: string | null;
+  model: string | null;
+  commit: string | null;
+  seconds: number | null;
+  created_at: string;
+}
+
+export interface Chat {
+  id: string;
+  project_id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+  messages_count: number;
+  pending: boolean;
+  messages?: ChatMessage[];
+}
+
+// ---------------------------------------------------------- extensions (M7)
+
+export interface ExtensionInfo {
+  name: string;
+  title: string;
+  description: string;
+  enabled: boolean;
+}
+
+export interface ExtAction {
+  id: string;
+  label: string;
+  hint: string;
+  options: Record<string, string[]>;
+}
+
+export interface ExtRun {
+  id: string;
+  title: string;
+  status: "ok" | "failed";
+  at: string | null;
+  commit: string | null;
+  message: string;
+  path: string | null;
+  log: string | null;
+  url: string | null;
+  log_url: string | null;
+}
+
+export interface ExtView {
+  ready: boolean;
+  message: string;
+  actions: ExtAction[];
+  runs: ExtRun[];
+  running: string | null;
 }

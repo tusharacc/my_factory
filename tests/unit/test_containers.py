@@ -31,6 +31,7 @@ from factory.containers.runtime import (
     DockerExecutor,
     TaskEnv,
     cache_volume,
+    chat_container_name,
     container_name,
     cred_volume,
 )
@@ -596,3 +597,45 @@ def test_egress_proxy_recreated_when_allow_list_changes(
     assert any(c.startswith("build ") and "factory/egress:1" in c for c in calls)
     assert "rm -f factory-egress-p1" in calls
     assert not any(c.startswith("network create") for c in calls)
+
+
+def test_chat_container_mounts_the_snapshot_read_only(
+    env: TaskEnv, home: FactoryPaths, fake_docker: FakeDocker, tmp_path: Path
+) -> None:
+    """Design §19.2: project image, snapshot :ro at /workspace, no setup command, own label."""
+    home.ensure()
+    snap, scratch = tmp_path / "snap", tmp_path / "scratch"
+    snap.mkdir()
+    scratch.mkdir()
+    env.cfg = FactoryConfig.model_validate({"commands": {"setup": "pip install -e ."}})
+    tag = ImageBuilder.project_tag(env.project_id, env.repo, env.cfg, env.stack)
+    fake_docker.rule("image inspect", 0)
+    fake_docker.rule("container inspect -f {{index", 1)  # no chat container yet
+    fake_docker.rule("container inspect -f {{.State", 0, "created\n")
+    rt = ContainerRuntime(home, fake_docker.docker)
+
+    ex = rt.prepare_chat(env, snap, scratch)
+
+    assert isinstance(ex, DockerExecutor) and ex.name == chat_container_name("p1")
+    assert ex.agent_path(snap / "app.py") == Path("/workspace/app.py")
+    create = next(c for c in fake_docker.calls() if c[0] == "create")
+    joined = " ".join(create)
+    assert f"-v {snap.resolve()}:/workspace:ro" in joined
+    assert f"-v {scratch.resolve()}:/factory " in joined
+    assert "factory.chat=p1" in joined and f"factory.image={tag}" in joined
+    assert "factory.task" not in joined
+    assert [c[0] for c in fake_docker.calls()][-1] == "start"
+    assert not any(c[0] == "exec" for c in fake_docker.calls())  # setup never runs
+
+    # same image: reused; a new project image: recreated
+    fake_docker.rule("container inspect -f {{index", 0, tag + "\n")
+    fake_docker.rule("container inspect -f {{.State", 0, "running\n")
+    n = len(fake_docker.calls())
+    rt.prepare_chat(env, snap, scratch)
+    assert not any(c[0] in ("create", "rm", "start") for c in fake_docker.calls()[n:])
+    fake_docker.rule("container inspect -f {{index", 0, "factory/p1:old\n")
+    n = len(fake_docker.calls())
+    rt.prepare_chat(env, snap, scratch)
+    assert [c[0] for c in fake_docker.calls()[n:] if c[0] in ("rm", "create")] == ["rm", "create"]
+    rt.stop_chat("p1")
+    assert fake_docker.calls()[-1][:1] == ["stop"]

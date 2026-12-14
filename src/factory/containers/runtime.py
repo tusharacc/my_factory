@@ -56,6 +56,10 @@ def cache_volume(project_id: str) -> str:
     return f"factory-cache-{project_id}"
 
 
+def chat_container_name(project_id: str) -> str:
+    return f"factory-chat-{project_id}"
+
+
 @dataclass
 class TaskEnv:
     task_id: str
@@ -73,6 +77,13 @@ class Runtime(Protocol):
     def release(self, task_id: str, *, keep: bool) -> None: ...
 
 
+class ChatRuntime(Protocol):
+    """Where project chat runs (design §19.2)."""
+
+    def prepare_chat(self, env: TaskEnv, snapshot: Path, scratch: Path) -> Executor: ...
+    def stop_chat(self, project_id: str) -> None: ...
+
+
 class HostRuntime:
     """Agents run directly on the host with each CLI's own guard rails (ADR-8)."""
 
@@ -83,6 +94,12 @@ class HostRuntime:
         pass
 
     def release(self, task_id: str, *, keep: bool) -> None:
+        pass
+
+    def prepare_chat(self, env: TaskEnv, snapshot: Path, scratch: Path) -> Executor:
+        return HostExecutor()
+
+    def stop_chat(self, project_id: str) -> None:
         pass
 
 
@@ -165,14 +182,22 @@ class ContainerRuntime:
         return DockerExecutor(self.docker, name, mounts, exec_env)
 
     def create_args(
-        self, env: TaskEnv, name: str, image: str, mounts: dict[Path, Path]
+        self,
+        env: TaskEnv,
+        name: str,
+        image: str,
+        mounts: dict[Path, Path],
+        *,
+        readonly: frozenset[Path] = frozenset(),
+        labels: dict[str, str] | None = None,
     ) -> list[str]:
+        """``readonly``: host paths of ``mounts`` the container may only read. ``labels``
+        replace the default ``factory.task`` label (chat containers aren't tasks)."""
         lim = env.cfg.limits.container
-        args = [
-            "--name",
-            name,
-            "--label",
-            f"factory.task={env.task_id}",
+        args = ["--name", name]
+        for key, value in (labels or {"factory.task": env.task_id}).items():
+            args += ["--label", f"{key}={value}"]
+        args += [
             "--label",
             f"factory.project={env.project_id}",
             "--user",
@@ -193,7 +218,8 @@ class ContainerRuntime:
             str(WORKSPACE),
         ]
         for host, inside in mounts.items():
-            args += ["-v", f"{host.resolve()}:{inside}"]
+            ro = ":ro" if host in readonly else ""
+            args += ["-v", f"{host.resolve()}:{inside}{ro}"]
         for backend, path in CRED_DIRS.items():
             args += ["-v", f"{cred_volume(backend)}:{path}"]
         args += ["-v", f"{cache_volume(env.project_id)}:{CACHE_DIR}"]
@@ -201,6 +227,37 @@ class ContainerRuntime:
             # no route out except the project's egress proxy (containers/network.py)
             args += ["--network", network_name(env.project_id)]
         return [*args, image, "sleep", "infinity"]
+
+    def prepare_chat(self, env: TaskEnv, snapshot: Path, scratch: Path) -> Executor:
+        """The project's chat container (design §19.2): the project image with the read-only
+        snapshot at /workspace and a scratch dir at /factory. No setup command runs: nothing
+        is built. Recreated when the project image changed."""
+        self.docker.ensure_running(on_wait=self.on_line)
+        name = chat_container_name(env.project_id)
+        mounts = {snapshot: WORKSPACE, scratch: FACTORY_DIR}
+        exec_env = self._credentials_env(env.cfg)
+        if env.cfg.network.mode == "restricted":
+            exec_env.update(Egress(self.paths, self.docker).ensure(env.project_id, env.cfg))
+        image = ImageBuilder(self.docker, self.paths.home / "images").project_image(
+            env.project_id, env.repo, env.cfg, env.stack, on_line=self.on_line
+        )
+        label = self.docker.container_label(name, "factory.image")
+        if label is not None and label != image:
+            self.docker.remove(name)
+            label = None
+        if label is None:
+            labels = {"factory.chat": env.project_id, "factory.image": image}
+            self.docker.create(
+                self.create_args(
+                    env, name, image, mounts, readonly=frozenset({snapshot}), labels=labels
+                )
+            )
+        if self.docker.container_state(name) != "running":
+            self.docker.start(name)
+        return DockerExecutor(self.docker, name, mounts, exec_env)
+
+    def stop_chat(self, project_id: str) -> None:
+        self.docker.stop(chat_container_name(project_id))
 
     def _credentials_env(self, cfg: FactoryConfig) -> dict[str, str]:
         return credentials_env(self.paths, cfg)
@@ -233,7 +290,7 @@ class ContainerRuntime:
 
 def runtime_for(
     cfg: FactoryConfig, paths: FactoryPaths, on_line: Callable[[str], None] | None = None
-) -> Runtime:
+) -> HostRuntime | ContainerRuntime:
     if cfg.runtime.mode == "host":
         return HostRuntime()
     return ContainerRuntime(paths, on_line=on_line)
