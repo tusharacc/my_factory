@@ -317,9 +317,29 @@ export function RequirementsPage({ project, query }: { project: string | null; q
         <div className="req-empty">
           <p>
             {taskId ? "This task hasn't written requirements yet."
-              : `No requirements in ${snap.path} on the main branch yet.`}
+              : `No requirements in ${snap.path} on the ${snap.ref ?? "main"} branch yet.`}
           </p>
-          {!taskId && (
+          {!taskId && snap.pending.length > 0 && (
+            <div className="req-pending">
+              <p>
+                {snap.pending.length === 1 ? "A task has" : "Tasks have"} written requirements that
+                aren't on {snap.ref ?? "main"} yet. Merge {snap.pending.length === 1 ? "its" : "the"} pull
+                request to make them the project's requirements, or view them now:
+              </p>
+              <ul>
+                {snap.pending.map((t) => (
+                  <li key={t.id}>
+                    <Link to={`/requirements/${project}?task=${t.id}`}>{t.title}</Link>{" "}
+                    <code>{t.id}</code>
+                    {t.pr_url?.startsWith("http")
+                      ? <> · <a href={t.pr_url} target="_blank" rel="noreferrer">pull request #{t.pr_url.split("/").pop()}</a> waiting to be merged</>
+                      : <> · {t.status.replace(/_/g, " ")}</>}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {!taskId && snap.pending.length === 0 && (
             <AnalyzeForm project={project} label="Document requirements from the code" />
           )}
         </div>

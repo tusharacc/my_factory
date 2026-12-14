@@ -275,6 +275,8 @@ export interface ReqSnapshot {
   changelog: string;
   versions: ReqVersion[];
   task: string | null;
+  /** Tasks whose requirements aren't on the default branch yet (e.g. a PR to merge). */
+  pending: { id: string; title: string; status: string; pr_url: string | null }[];
 }
 export interface ReqDiff {
   added: string[];

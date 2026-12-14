@@ -88,6 +88,7 @@ from factory.metering import history, used_today
 from factory.pipeline.actions import retry_task
 from factory.pipeline.engine import DELIVERY_FILE
 from factory.requirements.docs import analysis_text
+from factory.requirements.generate import YAML_NAME
 from factory.server import reqservice as rs
 from factory.server.runner import TaskRunner
 
@@ -767,7 +768,20 @@ def create_app(
             raise HTTPException(422, str(exc)) from exc
         snap["versions"] = rs.versions(Path(p.path), p.default_branch or "main", src.rel)
         snap["task"] = task
+        snap["pending"] = [] if task else _pending_requirements(p, src.rel)
         return snap
+
+    def _pending_requirements(p: Project, rel: str) -> list[dict[str, Any]]:
+        """Tasks whose requirements aren't on the default branch yet: delivered (their PR is
+        waiting to be merged) or still running, with the file in their workspace."""
+        out = []
+        for t in sorted(p.tasks, key=lambda t: t.created_at, reverse=True):
+            if t.status in (TaskStatus.CANCELLED, TaskStatus.FAILED):
+                continue
+            if not (paths.workspaces / t.id / rel / YAML_NAME).is_file():
+                continue
+            out.append({"id": t.id, "title": t.title, "status": str(t.status), "pr_url": t.pr_url})
+        return out[:5]
 
     @app.get("/api/projects/{ref}/requirements/diff")
     def requirements_diff(
