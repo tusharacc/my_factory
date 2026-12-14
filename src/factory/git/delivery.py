@@ -118,6 +118,15 @@ def deliver(
     if base is not None and commits_ahead(ws, base) == 0:
         return DeliveryResult("", "none")
     if github_repo:
+        if base is not None and base.startswith("local/") and not _on_remote(ws, default_branch):
+            # The task started from a branch GitHub doesn't have: pushing would publish its
+            # unpushed commits, and GitHub can't open a PR against it.
+            raise DeliveryError(
+                f"the base branch {default_branch!r} is not on GitHub ({github_repo}), so no "
+                "pull request can target it, and pushing would publish its unpushed commits. "
+                "Nothing was pushed. Push that branch first, or if it isn't the project's main "
+                "branch, re-register the project (`factory add <path>`) and run the task again."
+            )
         try:
             git("push", "--quiet", "-u", "origin", f"{branch}:{branch}", cwd=ws.path)
         except GitError as exc:
@@ -135,6 +144,18 @@ def deliver(
     except GitError as exc:
         raise DeliveryError(_explain_push(exc, branch)) from exc
     return DeliveryResult(f"local branch {branch}", "local")
+
+
+def _on_remote(ws: Workspace, branch: str) -> bool:
+    """Whether GitHub has ``branch`` (True when that can't be checked: push decides then)."""
+    proc = subprocess.run(
+        ["git", "ls-remote", "--exit-code", "--heads", "origin", branch],
+        cwd=ws.path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return proc.returncode != 2  # 2: reachable, no such branch
 
 
 def commits_ahead(ws: Workspace, base: str) -> int | None:

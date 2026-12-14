@@ -43,12 +43,27 @@ def remote_url(repo: Path, name: str = "origin") -> str | None:
 
 
 def default_branch(repo: Path) -> str:
-    """origin/HEAD if known, else the current branch, else 'main'."""
+    """The repo's main line, never just the branch that happens to be checked out:
+    origin/HEAD if known, else origin's main/master, else a local main/master, else the
+    current branch (a repo whose only branch is e.g. ``trunk``), else 'main'.
+
+    origin/HEAD is unset in a repo that was ``git init``-ed and pushed rather than cloned;
+    taking the current branch there made a feature branch the base of every task."""
     ref = git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", cwd=repo, check=False)
     if ref:
-        return ref.rsplit("/", 1)[-1]
+        return ref.removeprefix("refs/remotes/origin/")
+    for name in ("main", "master"):
+        if _has_ref(repo, f"refs/remotes/origin/{name}"):
+            return name
+    for name in ("main", "master"):
+        if _has_ref(repo, f"refs/heads/{name}"):
+            return name
     current = git("branch", "--show-current", cwd=repo, check=False)
     return current or "main"
+
+
+def _has_ref(repo: Path, ref: str) -> bool:
+    return bool(git("rev-parse", "--verify", "--quiet", ref, cwd=repo, check=False))
 
 
 _GITHUB_RE = re.compile(r"github\.com[:/](?P<owner>[\w.-]+)/(?P<repo>[\w.-]+?)(?:\.git)?/?$")

@@ -186,6 +186,28 @@ def test_build_output_is_never_committed(
     assert files == ["README.md", "app.py"]
 
 
+def test_base_branch_missing_on_github_pushes_nothing(
+    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path, fake_github: FakeGitHub
+) -> None:
+    # a project recorded with a local-only feature branch as its base (older detection)
+    sh("git", "checkout", "--quiet", "-b", "feature/local", cwd=gh_repo)
+    (gh_repo / "secret-wip.txt").write_text("unpushed\n")
+    sh("git", "add", "-A", cwd=gh_repo)
+    sh("git", "commit", "--quiet", "-m", "unpushed work", cwd=gh_repo)
+    tid = new_task(db, gh_repo)
+    with db.session() as s:
+        get_task(s, tid).project.default_branch = "feature/local"
+
+    assert engine(db, home, Fakes().happy(), fake_github).run(tid) == TaskStatus.FAILED
+
+    with db.session() as s:
+        err = [e for e in get_task(s, tid).events if e.type == "task.failed"][-1]
+        assert "'feature/local' is not on GitHub" in err.payload["error"]
+        assert "Nothing was pushed" in err.payload["error"]
+    assert fake_github.created == []
+    assert sh("git", "branch", "--list", "factory/*", cwd=gitenv) == ""  # nothing published
+
+
 def test_nothing_to_change_finishes_without_a_pr(
     db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path, fake_github: FakeGitHub
 ) -> None:
