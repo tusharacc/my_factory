@@ -21,8 +21,8 @@ class DeliveryError(Exception):
 
 @dataclass
 class DeliveryResult:
-    url: str  # PR URL, or a description of the local branch
-    kind: str  # "pr" | "local"
+    url: str  # PR URL, a description of the local branch, or "" when nothing changed
+    kind: str  # "pr" | "local" | "none" (no commits: nothing to push or review)
 
 
 class GitHubClient(Protocol):
@@ -103,13 +103,20 @@ def deliver(
     title: str,
     body: str,
     github: GitHubClient,
+    base: str | None = None,
 ) -> DeliveryResult:
-    """Push ``branch`` and open/update a draft PR, or hand the branch to the local repo."""
+    """Push ``branch`` and open/update a draft PR, or hand the branch to the local repo.
+
+    A branch with no commits beyond ``base`` (the task found nothing to change, e.g. a
+    check that passed) is neither pushed nor proposed: GitHub refuses a PR without commits.
+    """
     if branch == default_branch or not branch.startswith(branch_prefix):
         raise DeliveryError(
             f"refusing to deliver branch {branch!r}: only {branch_prefix}* "
             f"branches are pushed, never {default_branch!r}"
         )
+    if base is not None and commits_ahead(ws, base) == 0:
+        return DeliveryResult("", "none")
     if github_repo:
         try:
             git("push", "--quiet", "-u", "origin", f"{branch}:{branch}", cwd=ws.path)
@@ -128,6 +135,12 @@ def deliver(
     except GitError as exc:
         raise DeliveryError(_explain_push(exc, branch)) from exc
     return DeliveryResult(f"local branch {branch}", "local")
+
+
+def commits_ahead(ws: Workspace, base: str) -> int | None:
+    """Commits on HEAD that ``base`` lacks; None when ``base`` can't be resolved."""
+    out = git("rev-list", "--count", f"{base}..HEAD", cwd=ws.path, check=False)
+    return int(out) if out.strip().isdigit() else None
 
 
 def _explain_push(exc: GitError, branch: str) -> str:

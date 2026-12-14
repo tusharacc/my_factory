@@ -186,6 +186,24 @@ def test_build_output_is_never_committed(
     assert files == ["README.md", "app.py"]
 
 
+def test_nothing_to_change_finishes_without_a_pr(
+    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path, fake_github: FakeGitHub
+) -> None:
+    # e.g. "check that these commits are on the remote": the agents verify, change nothing
+    fakes = Fakes().happy()
+    fakes.codex.script["implement"] = [step(artifact=IMPL)]  # no files written
+    tid = new_task(db, gh_repo, "Check the commits are pushed")
+    assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.DONE
+
+    task = task_of(db, tid)
+    assert task.pr_url is None and fake_github.created == []
+    assert task.branch and sh("git", "branch", "--list", task.branch, cwd=gitenv) == ""
+    with db.session() as sess:
+        done = [e for e in get_task(sess, tid).events if e.type == "task.done"][-1]
+        assert done.payload["kind"] == "none" and done.payload["summary"]
+    assert (home.tasks / tid / "delivery.md").exists()
+
+
 def test_local_repo_delivers_branch_locally(
     db: Database, home: FactoryPaths, local_repo: Path, fake_github: FakeGitHub
 ) -> None:

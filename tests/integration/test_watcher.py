@@ -14,7 +14,7 @@ from factory.core.projects import ProjectError, register, set_watched
 from factory.github.client import GitHubError, Issue
 from factory.github.watcher import Watcher, image_urls, marker
 from tests.conftest import FakeGitHub, FakeIssues, make_repo
-from tests.integration.test_engine import FAIL, REQ_FILE, REQ_V1, TRIAGE_BUG, step
+from tests.integration.test_engine import FAIL, IMPL, REQ_FILE, REQ_V1, SUMMARY, TRIAGE_BUG, step
 from tests.integration.test_server import Harness
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 16
@@ -115,6 +115,21 @@ def test_issue_with_question_answered_by_comment_becomes_a_pr(w: W) -> None:
     Watcher(w.db, w.home, w.gh).poll()
     with w.db.session() as s:
         assert s.query(Task).count() == 1
+
+
+def test_nothing_to_change_reports_the_findings_on_the_issue(w: W) -> None:
+    w.h.fakes.codex.script["implement"] = [step(artifact=IMPL)]  # verified; no files changed
+    w.issue(8, "Check the commits are pushed")
+    w.poll()
+    t = w.task(8)
+    assert t.status == TaskStatus.DONE and t.pr_url is None and w.h.gh.created == []
+    w.poll()  # the done comment, then the link closes (no PR to watch)
+    done = w.gh.ours(8)[-1]
+    assert "finished without code changes" in done and "Close this issue" in done
+    assert SUMMARY["pr_body"].splitlines()[0] in done
+    n = len(w.gh.ours(8))
+    w.poll()
+    assert len(w.gh.ours(8)) == n
 
 
 def test_requirements_approved_and_changed_from_comments(w: W) -> None:

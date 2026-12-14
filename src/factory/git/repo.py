@@ -268,6 +268,10 @@ def _clone(
     return Workspace(dest), base
 
 
-def _base_ref(ws: Workspace, default: str) -> str:
+def base_ref(ws: Workspace, default: str) -> str:
+    """The ref the task branch was created from (``origin/main`` or ``local/main``)."""
     stored = git("config", "--get", "factory.base", cwd=ws.path, check=False)
     return stored or f"local/{default}"
+
+
+_base_ref = base_ref

@@ -45,7 +45,7 @@ from factory.core.paths import FactoryPaths
 from factory.core.projects import detect_stack
 from factory.core.tasks import APPROVAL_STAGE, emit
 from factory.git.delivery import DeliveryError, GhCli, GitHubClient, deliver
-from factory.git.repo import GitError, Workspace, create_workspace, github_slug
+from factory.git.repo import GitError, Workspace, base_ref, create_workspace, github_slug
 from factory.learning import feedback as lessons_store
 from factory.learning import memory as project_memory
 from factory.metering import candidates, near_cap, over_cap
@@ -652,14 +652,23 @@ class Engine:
             title=title,
             body=body,
             github=self.github,
+            base=base_ref(ctx.ws, default),
         )
         with self.db.session() as s:
             task = self._task(s, ctx.task_id)
-            task.pr_url = result.url
+            task.pr_url = result.url or None
             task.status = TaskStatus.DONE
             task.current_stage = None
-            emit(s, task, "task.done", url=result.url, kind=result.kind)
-        self._say(f"✔ delivered: {result.url}")
+            if result.kind == "none":
+                # nothing to review: the findings are the result (the issue gets them too)
+                emit(s, task, "task.done", url=None, kind="none", title=title, summary=body)
+            else:
+                emit(s, task, "task.done", url=result.url, kind=result.kind)
+        self._say(
+            "✔ done: no code changes were needed"
+            if result.kind == "none"
+            else f"✔ delivered: {result.url}"
+        )
         self._learn(ctx, title_fallback, notes)
 
     def _learn(self, ctx: _Ctx, title: str, notes: list[str]) -> None:
