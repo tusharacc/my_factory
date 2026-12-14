@@ -590,6 +590,7 @@ The visual design is original: a dense, calm, "control room" layout. See §11.3.
 | **M4** | Server + dashboard: FastAPI, SSE, overview/projects/task pages, requirements page with Excalidraw editor + diff + approve | The full flow can be driven from the UI |
 | **M5** ✅ | GitHub watcher, comments, answers, attachments, cleanup; `/factory` Claude Code skill; restricted network mode | A labelled issue → draft PR, with Q&A via comments |
 | **M6** ✅ | Learning (feedback, memory), metering caps/fallbacks/stats, `local` backend (+ code-assistant `--non-interactive` patch, tracked as code-assistant issue #13), launchd agent | Stats page; fallback on cap verified; local backend runs a triage (after #13) |
+| **M7** | Project chat (US-16); extension hook + Archify extension (US-17); project detail page; my_factory registered as a project | A chat question about my_factory is answered with `path:line` citations from a read-only container; Archify code analysis and diagram for my_factory open in the dashboard; `factory ext remove archify` leaves no trace |
 
 Each milestone goes Developer → QA, with its own commits on a feature branch.
 
@@ -614,6 +615,10 @@ Each milestone goes Developer → QA, with its own commits on a feature branch.
 | **ADR-13** (after M4) | `analyze` **compares the code with the repo's existing documentation and reports gaps** (`undocumented` / `contradiction` / `outdated` / `incomplete`) instead of editing those documents; `--focus <area>` limits it to one area | The code is the truth for the use cases, but which side of a contradiction is wrong is the developer's call; existing docs belong to the team. Focus keeps large apps within one stage's time budget | AC-ANL-2 (reverse engineering) |
 | **ADR-14** (M6) | Project memory is **trimmed** (oldest dated sections dropped) instead of summarised by an LLM | Deterministic, free and testable; the newest notes are the most likely to still be true, and the file stays editable by hand | §13 |
 | **ADR-15** (M6) | The code-assistant `--non-interactive` patch is **an issue in that repo** (#13), implemented through the factory itself; the factory side codes against the interface the issue specifies | Keeps work in each repo separate, and exercises the GitHub watcher end to end | §7.3, M6 |
+| **ADR-16** (M7) | Chat answers come from a **read-only snapshot** of the default branch (a local clone under `~/.factory/chat/<project>/repo`, mounted `:ro`), not from the user's checkout or a task workspace | Answers describe what is merged, uncommitted local edits never leak in, and the agent can't write even if a CLI's own guard fails | §19.2 |
+| **ADR-17** (M7) | Chat replies arrive **whole**, with "writing…" progress events, not token streaming | All three CLIs run in one-shot mode with a final-message file; streaming would need a per-CLI stream parser for little gain on answers that take seconds to a minute | §19.2 |
+| **ADR-18** (M7) | Optional features are **extensions**: a module under `src/factory/extensions/<name>/` listed in one registry dict, enabled in config, adding CLI commands, API routes and dashboard tabs through a small hook; the dashboard renders extension tabs generically | Archify can be tried and removed (files, outputs, image, config) without touching the core; later add-ons use the same hook | §19.3 |
+| **ADR-19** (M7) | Archify runs **only in its own container image** (toolchain + Chromium + the pinned release), and its HTML is served from a sandboxed origin with a per-view signed URL and `connect-src 'none'` | Archify is third-party code that runs Node scripts and writes HTML; isolation keeps it away from the host, the API token and the GitHub token | §19.4 |
 
 ## 18. Remaining risks
 
@@ -625,3 +630,142 @@ Each milestone goes Developer → QA, with its own commits on a feature branch.
 | Layout quality on large use-case sets | Clustering heuristic + manual edits preserved; split diagrams per actor if > 25 UCs |
 | Gemini/Claude subscription limits in headless use | Caps + fallback; surface `RATE_LIMIT` clearly |
 | code-assistant headless patch | Small, isolated change in that repo (M6), behind a flag |
+| Archify is a fast-moving third-party skill; diagram runs can be slow or fail its browser gate | Pinned release + checksum; LLM-free code analysis works even when a diagram fails; the extension is removable |
+
+---
+
+## 19. Project chat and extensions (M7, design 2026-12-14, approval requested)
+
+Requirements: US-16, US-17 (REQUIREMENTS §4.10). Decisions: ADR-16..19.
+
+### 19.1 Project detail page
+`/projects/<id>` (the §11.2 "project detail", not built in M4) gets tabs: **Overview** (path, stack, image, watched, recent tasks, links to Requirements) · **Chat** · one tab per enabled extension (§19.3). The Projects list links to it.
+
+### 19.2 Project chat (core)
+**Data** (migration `0004`):
+- `chats(id, project_id → projects, title, backend, created_at, updated_at)`
+- `chat_messages(id, chat_id → chats, role user|assistant|error, text, backend, model, commit, seconds, created_at)`
+- `invocations.stage_run_id` becomes nullable, plus a new `invocations.chat_id` (nullable FK). This lets chat calls count towards daily caps; stats report them as the stage family `chat`.
+
+**Config**: a new role `chat` in `roles` (backend `claude`, fallback `codex`), so `candidates()`, caps and fallback work unchanged. `chat: {history_turns: 6, history_max_chars: 12000, timeout_s: 300}`; this is a project key.
+
+**Snapshot** (ADR-16): `chat/snapshot.py` keeps `~/.factory/chat/<project>/repo`, a local `git clone --no-checkout` of the project. Before each question it fetches the default branch from the project path (local, no network) and checks it out detached when the commit changed. The user's checkout is never touched. A cloud-only (iCloud) repo gives the same refusal as tasks.
+
+**Run**: `chat/service.py: ask(chat_id, text)`
+1. Store the user message.
+2. Build the prompt from `agents/chat.md`. The template sees:
+   - the project name, stack and commit;
+   - the project memory;
+   - the list of requirements documents on the default branch;
+   - the last `history_turns` turns (capped at `history_max_chars`);
+   - the question.
+
+   It asks for a direct answer with `path:line` citations and to say when the code doesn't answer it.
+3. Pick the backend with `metering.candidates(cfg, "chat")`, skipping capped ones.
+4. Run the agent. `AgentRequest(role="chat", writes_code=False, ...)`, with each CLI in its read-only mode:
+   - claude: `--permission-mode plan` and no edit tools;
+   - codex: `--sandbox read-only`;
+   - gemini: default approvals with no write tools.
+5. Store the assistant message and record the invocation.
+
+Events: `chat.message` (user), `chat.writing {backend}`, `chat.message` (assistant or error).
+
+**Where it runs**, following `runtime.mode`:
+- **container**: a per-project chat container `factory-chat-<project>` on the project image. It mounts:
+  - snapshot → `/workspace:ro`;
+  - `~/.factory/chat/<project>/scratch` → `/factory` (prompt and last-message files only).
+
+  It gets the same credentials env and network mode as tasks, but no setup command (nothing is built or run). It is created on first use and stopped after 15 idle minutes.
+- **host**: `HostExecutor` with the snapshot as cwd.
+
+**Concurrency**: one question at a time per chat (409 while one is pending). Chats run on their own small pool (`limits.max_concurrent_chats`, default 2), so they never queue behind tasks.
+
+**API**:
+- `GET|POST /projects/{id}/chats`
+- `GET|PATCH|DELETE /chats/{id}` (rename via PATCH)
+- `POST /chats/{id}/messages {text}` → 202
+
+**CLI**: `factory chat <project> ["question"] [--chat <id>] [--new]`.
+- With a question it prints the answer; without one it starts a REPL (`/new`, `/exit`).
+- It uses the server when one is running, else runs in-process.
+
+**Dashboard**: the Chat tab lists conversations on the left, with the thread on the right.
+- Answers are rendered as Markdown with no raw HTML, and `path:line` is rendered as code.
+- While an answer is being written it shows "claude is reading the code…".
+- Enter sends; Shift+Enter adds a new line.
+
+### 19.3 Extension hook (core, ADR-18)
+`src/factory/extensions/__init__.py`:
+- `REGISTRY = {"archify": "factory.extensions.archify"}`. This is the only place the core names an extension.
+- `Extension` protocol:
+  - `name`, `title`;
+  - `install(ctx)`, `remove(ctx)`, `status(ctx)`;
+  - `register_cli(typer_app)`, `register_routes(fastapi_app, ctx)`;
+  - `project_tabs() -> [{id, label}]`.
+- `enabled(cfg)` imports only the modules enabled in config.
+- Config: `extensions: {<name>: {enabled: bool, settings: {...}}}`. Settings are validated by the extension's own model, and errors name the path (`extensions.archify.settings.keep`).
+- CLI: `factory ext list | install <name> | remove <name> [--keep-outputs]`.
+- API: `GET /api/extensions` → enabled extensions and their project tabs. The dashboard renders each tab as a generic panel:
+  - action buttons from `GET /api/ext/<name>/projects/{id}` (a small JSON "view model": runs, actions, status);
+  - output shown in a sandboxed `<iframe>`.
+
+  So the dashboard holds no extension-specific code.
+- Extension background jobs use `extensions/jobs.py`: a thread pool with a per-project lock and `ext.<name>.*` events on the event stream.
+
+### 19.4 Archify extension
+Lives in `src/factory/extensions/archify/` (`__init__.py`, `install.py`, `runner.py`, `prompt.md`).
+
+**Install** (`factory ext install archify`):
+1. Download the pinned release tarball (`v3.3.5`, commit `a59f876c…`, sha256 pinned in code) from GitHub over HTTPS on the host. Nothing from it runs on the host.
+2. Extract only `archify/` to `~/.factory/extensions/archify/3.3.5/`.
+3. Build `factory/archify:<hash>` = `FROM` the toolchain image + `chromium` + `COPY archify /opt/archify`, with:
+   - `ARCHIFY_CHROME=/usr/bin/chromium`;
+   - `ARCHIFY_UPDATE_CHECK_DISABLED=1`;
+   - `ARCHIFY_UPDATE_NOTICE_DISABLED=1`.
+4. Set `extensions.archify.enabled: true` in `~/.factory/config.yaml`.
+
+`--ref` with `--sha256` can pin another release.
+
+**Remove** (`factory ext remove archify`): deletes the extracted release, `~/.factory/archify/` (unless `--keep-outputs`) and the `factory/archify:*` images, then sets `enabled: false`. Removing the code means deleting the folder, its tests and its `REGISTRY` line.
+
+**Runs**: on demand only (`factory archify <project> [--diagram] [--language py|ts|…]`, or the tab's buttons). Each run uses a read-only snapshot of the default branch (the chat snapshot clone, §19.2) and writes to `~/.factory/archify/<project>/<commit>/`. Only the newest `settings.keep` (5) commits are kept.
+- **Code analysis** (no LLM):
+  - `node /opt/archify/bin/archify.mjs code-analysis prepare /workspace --out /out --language <lang> --json`.
+  - It runs in a throwaway container with `--network none`, snapshot `:ro` at `/workspace` and `/out` read-write.
+  - The language comes from `--language`, else the project's main stack. A mixed repo (my_factory: Python + TypeScript) gets one analysis per language, shown as a selector.
+- **Architecture diagram** (LLM, role `chat` backends):
+  - The agent runs in the Archify image, snapshot `:ro`, `/out` read-write, with the usual network mode and credentials.
+  - `prompt.md` tells it to read `/opt/archify/SKILL.md` and the repository-authoring reference, write `/out/architecture/candidate.json`, and run `finalize architecture … --repo-root /workspace --quality showcase --json`.
+  - The factory reads the finalize receipt; a non-zero exit after the skill's own repair limit is a failed run, with the receipt shown.
+  - Timeout 30 min. Counted as an invocation (stage family `archify`).
+
+**Viewing** (ADR-19):
+- `GET /x/archify/<project>/<commit>/<path>?sig=` serves only files under that run folder.
+- `sig` is an HMAC of the path with a server secret, valid for 1 hour. It is not the API token and the API ignores it.
+- Responses carry:
+  - `Content-Security-Policy: sandbox allow-scripts allow-downloads allow-popups; default-src 'self' 'unsafe-inline' data: blob:; connect-src 'none'`;
+  - `X-Content-Type-Options: nosniff`.
+- The iframe has `sandbox="allow-scripts allow-downloads allow-popups"` (no same-origin). "Open in new tab" uses the same signed URL, so the page stays sandboxed there too.
+
+### 19.5 my_factory as a project
+`factory project add ~/Projects/my_factory` (or the dashboard's "Add project"). After that, chat and Archify work on it like any other project. Registering a project does not enable watching or start any task.
+
+### 19.6 Tests
+- `tests/integration/test_chat.py`:
+  - a FakeBackend answers;
+  - history is in the prompt;
+  - cap → fallback;
+  - the snapshot follows new commits and leaves the checkout untouched;
+  - an error message when every backend fails;
+  - the API and SSE events;
+  - the CLI one-shot and REPL.
+- `tests/unit/test_extensions.py`: registry, config validation, disabled ⇒ no routes, tabs or CLI.
+- `tests/unit/test_archify.py`:
+  - install with a fake download (checksum mismatch refused, only `archify/` extracted);
+  - remove deletes everything;
+  - container args (fake docker: `--network none`, `:ro`);
+  - receipt parsing;
+  - keep-newest-5;
+  - signed-URL check, CSP header, path traversal refused.
+- The `chat` template renders with `StrictUndefined` and shows `answers` (existing tests).
+- A live run against my_factory is done manually, with screenshots, after merge.
