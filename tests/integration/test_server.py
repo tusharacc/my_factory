@@ -14,11 +14,12 @@ from factory.containers.docker import Docker, DockerError
 from factory.containers.runtime import HostRuntime
 from factory.core.db import Database
 from factory.core.paths import FactoryPaths
+from factory.github.watcher import Watcher
 from factory.pipeline.engine import Engine
 from factory.server import app as server_app
 from factory.server.app import create_app
 from factory.server.runner import TaskRunner
-from tests.conftest import FakeGitHub, sh
+from tests.conftest import FakeGitHub, FakeIssues, sh
 from tests.integration.test_engine import REQ_FILE, REQ_V1, TRIAGE_BUG, Fakes, step
 
 
@@ -38,9 +39,33 @@ class Harness:
             )
 
         self.runner = TaskRunner(db, home, engine_factory=factory)
-        self.app = create_app(home, db=db, runner=self.runner, github=gh, poll_s=0.01)
+        self.issues = FakeIssues()
+        # no lifespan here (TestClient without `with`), so it only polls when a request asks
+        self.watcher = Watcher(db, home, self.issues)
+        self.app = self.make_app()
         self.token = (home.secrets / "server.token").read_text().strip()
         self.client = TestClient(self.app, headers={"X-Factory-Token": self.token})
+
+    def make_app(self, **kw: Any) -> Any:
+        return create_app(
+            self.runner.paths,
+            db=self.runner.db,
+            runner=self.runner,
+            github=self.gh,
+            poll_s=0.01,
+            watcher=self.watcher,
+            issues=self.issues,
+            **kw,
+        )
+
+    def new_task(self, project: str, text: str, **kw: Any) -> Any:
+        """POST /api/tasks; for a GitHub project that files an issue the watcher picks up
+        (issue-first, §20): return the task either way."""
+        out = self.post("/api/tasks", {"project": project, "text": text, **kw}, code=201)
+        if "issue" in out:
+            assert out["task"], out
+            return out["task"]
+        return out
 
     def wait(self) -> None:
         self.runner.wait_idle(30)
@@ -148,7 +173,7 @@ def test_projects_crud(h: Harness, gh_repo: Path, tmp_path: Path) -> None:
 def test_task_runs_in_background_to_done(h: Harness, gh_repo: Path) -> None:
     p = h.post("/api/projects", {"path": str(gh_repo)}, code=201)
     assert h.client.post("/api/tasks", json={"project": p["id"], "text": " "}).status_code == 422
-    t = h.post("/api/tasks", {"project": p["id"], "text": "Fix add()"}, code=201)
+    t = h.new_task(p["id"], "Fix add()")
     h.wait()
     d = h.get(f"/api/tasks/{t['id']}")
     assert d["status"] == "done" and d["pr_url"]
@@ -171,8 +196,9 @@ def test_task_runs_in_background_to_done(h: Harness, gh_repo: Path) -> None:
     assert stats["tasks"]["done"] == 1
 
 
-def test_queued_task_can_be_started_and_cancelled(h: Harness, gh_repo: Path) -> None:
-    p = h.post("/api/projects", {"path": str(gh_repo)}, code=201)
+def test_queued_task_can_be_started_and_cancelled(h: Harness, local_repo: Path) -> None:
+    # a project without GitHub keeps direct tasks (issue-first is for GitHub projects, §20)
+    p = h.post("/api/projects", {"path": str(local_repo)}, code=201)
     t = h.post("/api/tasks", {"project": p["id"], "text": "Fix add()", "start": False}, code=201)
     assert h.get(f"/api/tasks/{t['id']}")["status"] == "queued"
     assert h.client.get(f"/api/tasks/{t['id']}/delivery").status_code == 404
@@ -197,7 +223,7 @@ def test_answer_retry_and_failure(h: Harness, gh_repo: Path) -> None:
         step(artifact=TRIAGE_BUG),
     ]
     p = h.post("/api/projects", {"path": str(gh_repo)}, code=201)
-    t = h.post("/api/tasks", {"project": p["id"], "text": "Fix it"}, code=201)
+    t = h.new_task(p["id"], "Fix it")
     h.wait()
     d = h.get(f"/api/tasks/{t['id']}")
     assert d["status"] == "needs_input" and len(d["pending_questions"]) == 1
@@ -223,7 +249,7 @@ def test_answer_retry_and_failure(h: Harness, gh_repo: Path) -> None:
 def _medium(h: Harness, gh_repo: Path) -> tuple[str, str]:
     h.fakes.gemini.script["triage"] = [step(artifact={**TRIAGE_BUG, "size": "medium"})]
     p = h.post("/api/projects", {"path": str(gh_repo)}, code=201)
-    t = h.post("/api/tasks", {"project": p["id"], "text": "Add things"}, code=201)
+    t = h.new_task(p["id"], "Add things")
     h.wait()
     return p["id"], t["id"]
 
@@ -383,7 +409,7 @@ def test_analyze_endpoint(h: Harness, gh_repo: Path) -> None:
 
 def test_event_stream(h: Harness, gh_repo: Path) -> None:
     p = h.post("/api/projects", {"path": str(gh_repo)}, code=201)
-    t = h.post("/api/tasks", {"project": p["id"], "text": "Fix add()"}, code=201)
+    t = h.new_task(p["id"], "Fix add()")
     h.wait()
     with h.client.stream(
         "GET", "/api/events", params={"after": 0, "task": t["id"], "once": True}
@@ -420,9 +446,9 @@ def test_watch_toggle_watcher_status_and_issue_links(
     r = h.client.post(f"/api/projects/{local['id']}/watch", json={"on": True})
     assert r.status_code == 422 and "no GitHub remote" in r.text
     assert h.client.post("/api/projects/nope/watch", json={"on": True}).status_code == 404
-    assert h.get("/api/watcher")["running"] is False
+    assert h.get("/api/watcher")["running"] is True  # the harness has one (no thread)
 
-    t = h.post("/api/tasks", {"project": p["id"], "text": "Fix it", "start": False}, code=201)
+    t = h.post("/api/tasks", {"project": local["id"], "text": "Fix it", "start": False}, code=201)
     assert t["source"] == "dashboard" and t["issue"] is None
     with h.runner.db.session() as s:
         s.add(GitHubLink(task_id=t["id"], repo="o/r", issue_number=12))

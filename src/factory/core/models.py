@@ -210,3 +210,23 @@ class ChatMessage(Base):
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
     chat: Mapped[Chat] = relationship(back_populates="messages")
+    issues: Mapped[list[ChatIssue]] = relationship(
+        back_populates="message", order_by="ChatIssue.id", cascade="all, delete-orphan"
+    )
+
+
+class ChatIssue(Base):
+    """A GitHub issue filed from a chat answer (design §20): the answer keeps the link, so
+    the conversation shows what became work. Whether it started is the issue's GitHubLink."""
+
+    __tablename__ = "chat_issues"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    message_id: Mapped[int] = mapped_column(ForeignKey("chat_messages.id"), index=True)
+    repo: Mapped[str]
+    number: Mapped[int]
+    url: Mapped[str]
+    title: Mapped[str]
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+    message: Mapped[ChatMessage] = relationship(back_populates="issues")

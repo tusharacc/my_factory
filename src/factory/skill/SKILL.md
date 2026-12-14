@@ -23,8 +23,10 @@ it in its own containers. Your job is to pass messages to it and report back.
 2. Run `{{factory}} submit "<description>"` (quote it safely; for long text write it to a
    temporary file and pass `"$(cat <file>)"`). Add `--size small|medium|large` only if the user
    said how big it is.
-3. Report the task id and the dashboard link it prints. The task runs in the background on the
-   factory server, which `submit` starts if it isn't running.
+3. Report what it prints. For a project with a GitHub repo, the work starts as a GitHub issue
+   (labelled, so the factory picks it up at once): report the issue link and the task id and
+   dashboard link. Otherwise it's a task directly: report its id and dashboard link. Either
+   way it runs in the background on the factory server, which `submit` starts if needed.
 
 ## Status: `/factory status [task]`
 

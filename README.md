@@ -38,6 +38,7 @@ factory doctor --deep   # Docker, toolchain image, and a one-word prompt to each
 | `factory stats [--days N]` | Agent calls, failures, fallbacks and stage durations (also the dashboard's Stats page) |
 | `factory chat ["question"] [-p PROJECT] [--chat ID \| --new \| --list]` | Ask read-only questions about a project's code (its default branch); without a question, an interactive session. Also the Chat tab on each project's page |
 | `factory ext list \| install NAME \| remove NAME [--keep-outputs]` | Optional extensions. `archify` adds an Architecture tab to every project |
+| `factory issue new "<work>" [-p PROJECT] [--size S] [--start]` / `factory issue start N` | Issue-first work: file a GitHub issue (backlog, or started) / pull a backlog issue in. For GitHub projects, `submit`, `/factory` and the dashboard's New task file a started issue too |
 | `factory archify [PROJECT] [--diagram] [-l LANG]` | (Archify extension) code analysis, or an LLM-drawn architecture diagram, of the default branch |
 | `factory submit "<task>"` | Queue a task and run it in the background on the server (started if needed); prints its dashboard link. Used by the `/factory` skill |
 | `factory watch [PROJECT] [--off]` / `factory poll` | Turn GitHub issues labelled `factory` into tasks (the server checks every 3 min) / check once now |
@@ -175,4 +176,4 @@ Dry-run the CLI without LLMs: `FACTORY_FAKE_SCRIPT=script.yaml factory run …` 
 | **M4** ✅ | Server + dashboard (FastAPI, SSE, React, Excalidraw editor): `factory serve` |
 | **M5** ✅ | GitHub issue intake, comments/answers, `/factory` Claude Code skill, restricted network |
 | **M6** ✅ | Learning (lessons + project memory), stats (`factory stats`, Stats page), `local` code-assistant backend (live once code-assistant #13 lands), launchd service |
-| **M7** ✅ | Project chat (`factory chat`, Chat tab), project page, extensions (`factory ext`) with Archify architecture views |
+| **M7** ✅ | Project chat (`factory chat`, Chat tab), project page, extensions (`factory ext`) with Archify architecture views; issue-first work (chat answers → GitHub issues, `factory issue`) |

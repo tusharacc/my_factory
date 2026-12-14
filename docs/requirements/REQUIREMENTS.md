@@ -232,6 +232,15 @@ As a developer, I want a local web UI to see and steer all factory work.
 - AC-17.4 Archify is pinned to a release and checksum, and runs only inside a container, never on the host. Its pages are shown sandboxed (they can't call the factory API). Its update checks are off.
 - AC-17.5 my_factory is registered as a project, so it gets the same Chat and Architecture tabs.
 
+**US-18 — Work starts from a GitHub issue.** As a developer, I want every change to a GitHub project to start as a GitHub issue, including open items a chat answer lists, so that each feature has its documentation and history on GitHub, and I decide when the factory picks it up.
+
+- AC-18.1 In a chat answer about a GitHub project, each list item, and the whole answer, has **Make issue**. It opens an editable draft (title, description). The issue records the question and the commit the answer was read at.
+- AC-18.2 A chat-made issue goes to the **backlog**: it has no `factory` label, and nothing starts. **Start work** in the chat, `factory issue start <n>`, or adding the label on GitHub pulls it in. The project is then watched, and the watcher turns the issue into a task at once (or at its next poll).
+- AC-18.3 The answer lists its issues: backlog, or the task the factory made from it.
+- AC-18.4 For a GitHub project, the dashboard's New task, `factory submit` and `/factory` file a labelled issue instead of a task directly. `factory issue new [--start]` files one from the terminal. A `size:<bug|small|medium|large>` label carries the size to the task.
+- AC-18.5 Projects without a GitHub remote keep direct tasks. `factory run` stays an explicit local escape hatch: it notes the issue-first way and runs without an issue.
+- AC-18.6 Issues are created on the host through `gh`, as the user. Missing labels are created. Tests never reach the real GitHub.
+
 ---
 
 ## 5. Non-functional requirements

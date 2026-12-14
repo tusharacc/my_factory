@@ -814,3 +814,45 @@ Lives in `src/factory/extensions/archify/` (`__init__.py`, `install.py`, `runner
   - code analysis of my_factory took about 3 s per language.
   - an architecture diagram of my_factory was drawn by claude in 79 s: all four finalize gates passed and 35 source references were verified.
   - the dashboard Chat, Architecture and Projects views were screenshot-checked.
+
+## 20. Issue-first work (US-18, 2026-12-14)
+
+**Rule.** For a project with a GitHub remote, work starts as a GitHub issue. The issue is the record: its description, the factory's comments, questions and answers, the approval, and the PR that closes it. The watcher (§12) is the only thing that turns an issue into a task.
+
+**States.** An issue is either in the **backlog** (no watch label; nothing happens) or **started** (it has the label, `github.label`, default `factory`). Starting an issue also watches the project (`set_watched`), so the watcher polls it.
+
+| Entry point | GitHub project | No GitHub remote |
+|---|---|---|
+| Chat answer: **Make issue** (item or whole answer) | backlog issue, with context | not offered |
+| Chat: **Start work** / `factory issue start <n>` / label on GitHub | label added, project watched, picked up now | n/a |
+| Dashboard New task (`POST /api/tasks`, `start: true`) | started issue, picked up now | direct task (as before) |
+| `POST /api/tasks` with `start: false` | backlog issue | queued task (as before) |
+| `factory submit`, `/factory` | started issue, through the server | direct task (as before) |
+| `factory issue new [--start]` | backlog (or started) issue | refused: use `factory run` |
+| `factory run` | direct local task, with a note (escape hatch) | direct task |
+| `factory analyze`, the Analyze action | direct task (it isn't issue work) | direct task |
+
+**Pieces.**
+- `github/backlog.py` holds the shared rules:
+  - `issue_first(project)` and `split_text` (first line → title of at most 100 characters, the rest → body);
+  - `file_issue(..., start, size)` and `start_issue`;
+  - `task_for_issue` (the issue's `GitHubLink`).
+- `IssueClient` gains `create_issue` and `add_labels`. `GhIssues` creates missing labels first (`already_exists` is fine) and remembers them per repo.
+- The watcher reads `size:<size>` labels into the task size. `Watcher.poll_project(id)` polls one project now, so a started issue becomes a task within the request, not after up to 3 minutes. With no watcher (`serve --no-watch`), the reply says the task will start once the server watches GitHub again.
+- **Chat** (`chat/issues.py`):
+  - The issue body is the edited description, then `---`, the branch and commit the answer was read at, and the question (quoted, at most 1,500 characters, in `<details>`). The agents see this context too.
+  - A new table `chat_issues` (migration 0005) links an answer to its issues. Each message view lists them, with `task` once picked up. Deleting the chat drops the links; the issues stay on GitHub.
+- **API**:
+  - `POST /api/chats/{id}/issues` `{message_id, title, text}` → 201 issue view;
+  - `POST /api/projects/{id}/issues/{n}/start` → `{repo, number, task, note}`;
+  - `POST /api/tasks` on a GitHub project → 201 `{issue, task, note}`, with `source` (dashboard, cli or claude_code) named in the issue's footer.
+  - Errors: no GitHub remote → 422; a `gh` failure → 502 with its message.
+- **CLI**: `factory issue new TEXT|-f FILE [-p] [--size] [--start]` and `factory issue start N [-p]`, both through the local server (started if needed). `factory submit` goes the same way for GitHub projects.
+- **Dashboard**:
+  - A **Make issue** pill after each list item of an answer, shown on hover or focus (always shown on touch screens), and **Make an issue from this answer** in its footer.
+  - An inline draft form, then the answer's issue list (backlog + **Start work**, or the task link).
+  - The New task button reads **File issue & start** for GitHub projects.
+
+**Safety.** Issues and labels are created only by host code through the user's `gh` login; nothing in a container can. Tests: every server in tests gets `FakeIssues`, and an autouse fixture makes `factory.server.app.GhIssues` raise, so a test can't reach GitHub by accident. (While this was built, the old server tests briefly called the real `gh` against the fixture repo `o/r`; GitHub answered 404 and nothing was created.)
+
+**Tests**: `tests/integration/test_issue_first.py` (server + watcher + engine with fakes, chat, CLI, `GhIssues` through a replaced `subprocess.run`). The demo was screenshot-checked with a fake-GitHub server: an answer item → backlog #101 → Start work → task delivered.

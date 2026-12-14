@@ -47,11 +47,19 @@ class PrState:
 
 class IssueClient(Protocol):
     def open_issues(self, repo: str, label: str) -> list[Issue]: ...
+    def create_issue(
+        self, repo: str, title: str, body: str, labels: tuple[str, ...] = ()
+    ) -> Issue: ...
+    def add_labels(self, repo: str, number: int, labels: tuple[str, ...]) -> None: ...
     def comments(self, repo: str, number: int, after: int | None) -> list[Comment]: ...
     def comment(self, repo: str, number: int, body: str) -> int: ...
     def pr_state(self, repo: str, url: str) -> str: ...
     def download(self, url: str) -> bytes: ...
 
+
+# Labels the factory creates when a repo lacks them (the watch label, size:<size>).
+LABEL_COLOR = "5319e7"
+LABEL_DESCRIPTION = "my_factory work item"
 
 # Hosts attachments may be fetched from: gh only sends the token to GitHub hosts, and the
 # factory never fetches anything else from an issue (no arbitrary URLs from issue text).
@@ -79,6 +87,46 @@ class GhIssues:
             limited = "rate limit" in err.lower() or "HTTP 429" in err
             raise GitHubError(f"gh {' '.join(args[:2])} failed: {err}", rate_limited=limited)
         return proc.stdout
+
+    def __init__(self) -> None:
+        self._labels: set[tuple[str, str]] = set()  # (repo, label) known to exist
+
+    def _post(self, endpoint: str, payload: dict[str, Any]) -> Any:
+        out = self._run(
+            "api", "-X", "POST", endpoint, "--input", "-", stdin=json.dumps(payload).encode()
+        )
+        return json.loads(out) if out.strip() else None
+
+    def _ensure_labels(self, repo: str, labels: tuple[str, ...]) -> None:
+        """Create missing labels first: an issue can't carry a label its repo doesn't have."""
+        for name in labels:
+            if (repo, name) in self._labels:
+                continue
+            try:
+                self._post(
+                    f"repos/{repo}/labels",
+                    {"name": name, "color": LABEL_COLOR, "description": LABEL_DESCRIPTION},
+                )
+            except GitHubError as exc:
+                if "already_exists" not in str(exc):
+                    raise
+            self._labels.add((repo, name))
+
+    def create_issue(self, repo: str, title: str, body: str, labels: tuple[str, ...] = ()) -> Issue:
+        self._ensure_labels(repo, labels)
+        i = self._post(f"repos/{repo}/issues", {"title": title, "body": body, "labels": labels})
+        return Issue(
+            number=int(i["number"]),
+            title=i.get("title") or title,
+            body=i.get("body") or body,
+            labels=tuple(lb["name"] for lb in i.get("labels") or []),
+            author=(i.get("user") or {}).get("login", ""),
+            url=i.get("html_url") or "",
+        )
+
+    def add_labels(self, repo: str, number: int, labels: tuple[str, ...]) -> None:
+        self._ensure_labels(repo, labels)
+        self._post(f"repos/{repo}/issues/{number}/labels", {"labels": list(labels)})
 
     def _items(self, endpoint: str) -> list[dict[str, Any]]:
         # one JSON object per line, across all pages

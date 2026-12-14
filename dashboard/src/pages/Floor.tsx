@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, FINISHED, PAUSED, type Project, type TaskSummary } from "../api";
+import { api, FINISHED, PAUSED, type FiledIssue, type Project, type TaskSummary } from "../api";
 import { useLive } from "../live";
 import { Link, navigate } from "../router";
 import { BoardTrack } from "../components/Track";
@@ -13,23 +13,35 @@ const SIZES = [
   { value: "large", label: "Large" },
 ];
 
+// a task summary also has an `issue` field; only a filed issue has `note`
+const isFiled = (o: TaskSummary | FiledIssue): o is FiledIssue => "note" in o;
+
 function Composer({ projects, onCreated }: { projects: Project[]; onCreated: () => void }) {
   const [project, setProject] = useState("");
   const [text, setText] = useState("");
   const [size, setSize] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [filed, setFiled] = useState<FiledIssue | null>(null);
   const chosen = project || projects[0]?.id || "";
+  const github = projects.find((p) => p.id === chosen)?.github ?? null;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError("");
+    setFiled(null);
     try {
-      const t = await api.post<TaskSummary>("/tasks", { project: chosen, text, size: size || null });
+      // a GitHub project's work starts as an issue (design §20); the reply says which
+      const out = await api.post<TaskSummary | FiledIssue>("/tasks", { project: chosen, text, size: size || null });
       setText("");
       onCreated();
-      navigate(`/tasks/${t.id}`);
+      if (isFiled(out)) {
+        if (out.task) navigate(`/tasks/${out.task.id}`);
+        else setFiled(out);
+      } else {
+        navigate(`/tasks/${out.id}`);
+      }
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -77,9 +89,19 @@ function Composer({ projects, onCreated }: { projects: Project[]; onCreated: () 
           </select>
         </label>
         <button className="button is-primary" disabled={busy || !text.trim()}>
-          {busy ? "Starting…" : "Start task"}
+          {busy ? "Starting…" : github ? "File issue & start" : "Start task"}
         </button>
       </div>
+      {github && (
+        <p className="composer-note muted">
+          Work on this project starts as an issue in <code>{github}</code>, picked up by the factory.
+        </p>
+      )}
+      {filed && (
+        <p className="composer-note" role="status">
+          Filed <a href={filed.issue.url} target="_blank" rel="noopener noreferrer">{filed.issue.repo}#{filed.issue.number}</a>. {filed.note}
+        </p>
+      )}
       {error && <p className="form-error" role="alert">{error}</p>}
     </form>
   );

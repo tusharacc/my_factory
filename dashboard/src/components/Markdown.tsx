@@ -31,7 +31,8 @@ function inline(text: string, key = ""): ReactNode[] {
 
 const cells = (row: string) => row.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
 
-export function Markdown({ text }: { text: string }) {
+/** ``itemAction`` adds a control after each top-level list item (e.g. "Make issue"). */
+export function Markdown({ text, itemAction }: { text: string; itemAction?: (item: string) => ReactNode }) {
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
   let i = 0;
@@ -82,7 +83,11 @@ export function Markdown({ text }: { text: string }) {
         i++;
       }
       const List = ordered ? "ol" : "ul";
-      blocks.push(<List key={k}>{items.map((t, j) => <li key={j}>{inline(t, `${k}-${j}`)}</li>)}</List>);
+      blocks.push(
+        <List key={k}>
+          {items.map((t, j) => <li key={j}>{inline(t, `${k}-${j}`)}{itemAction?.(t)}</li>)}
+        </List>,
+      );
       continue;
     }
     if (/^\s*>/.test(line)) {

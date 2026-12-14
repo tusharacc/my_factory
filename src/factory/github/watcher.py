@@ -26,6 +26,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from factory.containers.docker import Docker
+from factory.core.config import TaskSize
 from factory.core.db import Database
 from factory.core.models import (
     Event,
@@ -70,6 +71,24 @@ def _image_suffix(data: bytes) -> str | None:
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return ".webp"
     return next((ext for magic, ext in _MAGIC.items() if data.startswith(magic)), None)
+
+
+SIZE_LABEL = "size:"
+
+
+def size_label(size: TaskSize | str) -> str:
+    """The label that carries a task size on an issue (``size:small``)."""
+    return SIZE_LABEL + (size.value if isinstance(size, TaskSize) else size)
+
+
+def size_from_labels(labels: tuple[str, ...]) -> TaskSize | None:
+    """``size:<bug|small|medium|large>`` skips triage's size guess; anything else is ignored."""
+    for label in labels:
+        if label.lower().startswith(SIZE_LABEL):
+            value = label[len(SIZE_LABEL) :].strip().lower()
+            if value in {"bug", "small", "medium", "large"}:
+                return TaskSize(value)
+    return None
 
 
 @dataclass
@@ -129,6 +148,26 @@ class Watcher:
                 self.on_queued(task_id)
         return result
 
+    def poll_project(self, project_id: str) -> PollResult:
+        """Poll one project now (an issue was just filed or labelled), even if it isn't
+        watched yet; queues what it picks up like :meth:`poll`."""
+        result = PollResult()
+        with self.db.session() as s:
+            project = s.get(Project, project_id)
+            repo = github_slug(project.remote) if project else None
+        if repo is None:
+            result.errors.append(f"{project_id}: no GitHub remote")
+            return result
+        try:
+            self._poll_project(project_id, repo, result)
+        except GitHubError as exc:
+            result.errors.append(f"{repo}: {exc}")
+            self.log(f"github: {repo}: {exc}")
+        for task_id in result.queued:
+            if self.on_queued:
+                self.on_queued(task_id)
+        return result
+
     def run_forever(self, stop: threading.Event, interval_s: int) -> None:
         """Poll until ``stop`` is set; back off (doubling, ≤30 min) on rate limits."""
         delay = interval_s
@@ -160,7 +199,15 @@ class Watcher:
             )
         for issue in issues:
             if issue.number not in known:
-                self._pick_up(project_id, repo, issue.number, issue.title, issue.body, result)
+                self._pick_up(
+                    project_id,
+                    repo,
+                    issue.number,
+                    issue.title,
+                    issue.body,
+                    result,
+                    size=size_from_labels(issue.labels),
+                )
         open_numbers = {i.number for i in issues}
         for task_id in active:
             self._sync(task_id, repo, open_numbers, result)
@@ -168,14 +215,22 @@ class Watcher:
     # -- new issues --------------------------------------------------------------------
 
     def _pick_up(
-        self, project_id: str, repo: str, number: int, title: str, body: str, result: PollResult
+        self,
+        project_id: str,
+        repo: str,
+        number: int,
+        title: str,
+        body: str,
+        result: PollResult,
+        *,
+        size: TaskSize | None = None,
     ) -> None:
         text = f"{title}\n\n{body.strip()}\n\n(GitHub issue {repo}#{number})"
         try:
             with self.db.session() as s:
                 project = s.get(Project, project_id)
                 assert project is not None
-                task = create_task(s, project, text, source=TaskSource.GITHUB)
+                task = create_task(s, project, text, size=size, source=TaskSource.GITHUB)
                 link = GitHubLink(task_id=task.id, repo=repo, issue_number=number)
                 s.add(link)
                 s.flush()
