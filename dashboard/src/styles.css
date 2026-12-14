@@ -2480,3 +2480,21 @@ button.gap-uc {
   margin: 0.5rem 0 0;
   font-size: var(--t-s);
 }
+
+.req-pending {
+  max-width: 60rem;
+  margin: 0.4rem 0 1rem;
+  padding: 0.8rem 1rem;
+  background: var(--attend-soft);
+  border-left: 4px solid var(--attend);
+  border-radius: 0 var(--r-panel) var(--r-panel) 0;
+}
+.req-pending p {
+  margin: 0 0 0.5rem;
+}
+.req-pending ul {
+  margin: 0;
+  padding-left: 1.2rem;
+  display: grid;
+  gap: 0.3rem;
+}

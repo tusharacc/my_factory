@@ -260,6 +260,10 @@ def test_requirements_review_edit_and_approve(
     pid, tid = _medium(h, gh_repo)
     d = h.get(f"/api/tasks/{tid}")
     assert d["status"] == "awaiting_approval" and d["approval"]["affected"] == ["UC-001"]
+    # main has none yet: the page points at the task that wrote them (until its PR is merged)
+    main = h.get(f"/api/projects/{pid}/requirements")
+    assert main["exists"] is False
+    assert [(x["id"], x["status"]) for x in main["pending"]] == [(tid, "awaiting_approval")]
 
     snap = h.get(f"/api/projects/{pid}/requirements", params={"task": tid})
     assert snap["exists"] and snap["source"] == "task" and snap["version"] == 1
