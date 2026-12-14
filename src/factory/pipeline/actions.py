@@ -5,7 +5,7 @@ from __future__ import annotations
 import shutil
 
 from factory.containers.docker import Docker, DockerError
-from factory.containers.runtime import container_name
+from factory.containers.runtime import chat_container_name, container_name
 from factory.core.db import Database
 from factory.core.paths import FactoryPaths
 from factory.core.tasks import get_task, prepare_retry
@@ -30,6 +30,23 @@ def retry_task(
             reset_sha, f"factory: restore tree before {from_stage} (retry)"
         )
     return task_id, restored
+
+
+def forget_files(
+    paths: FactoryPaths, project_id: str, task_ids: list[str], docker: Docker | None
+) -> None:
+    """Delete what a removed project left in the factory home: its tasks' containers,
+    workspaces, logs and artifacts, and its chat snapshot. Best effort, never the repo."""
+    for task_id in task_ids:
+        release_task(paths, task_id, docker)
+        shutil.rmtree(paths.tasks / task_id, ignore_errors=True)
+    if docker is not None:
+        try:
+            if docker.running():
+                docker.remove(chat_container_name(project_id))
+        except DockerError:
+            pass
+    shutil.rmtree(paths.home / "chat" / project_id, ignore_errors=True)
 
 
 def release_task(paths: FactoryPaths, task_id: str, docker: Docker | None) -> None:

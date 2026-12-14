@@ -85,7 +85,7 @@ from factory.github.backlog import (
 from factory.github.client import GhIssues, GitHubError, IssueClient
 from factory.github.watcher import Watcher
 from factory.metering import history, used_today
-from factory.pipeline.actions import retry_task
+from factory.pipeline.actions import forget_files, retry_task
 from factory.pipeline.engine import DELIVERY_FILE
 from factory.requirements.docs import analysis_text
 from factory.requirements.generate import YAML_NAME
@@ -442,12 +442,20 @@ def create_app(
         return project_view(_project(s, ref), with_tasks=True)
 
     @app.delete("/api/projects/{ref}")
-    def remove_project(ref: str, s: Any = S) -> dict[str, Any]:
+    def remove_project(ref: str, purge: bool = False, s: Any = S) -> dict[str, Any]:
+        """Stop tracking a project. ``purge`` also deletes its task history (409 while a
+        task is in progress); without it, a project with history is only unwatched."""
+        p = _project(s, ref)
+        task_ids = [t.id for t in p.tasks]
         try:
-            p = unregister(s, ref)
+            p = unregister(s, ref, purge=purge)
         except ProjectError as exc:
-            raise HTTPException(404, str(exc)) from exc
-        return {"id": p.id, "kept": bool(p.tasks)}
+            raise HTTPException(409, str(exc)) from exc
+        kept = bool(task_ids) and not purge
+        s.commit()
+        if not kept:
+            forget_files(paths, p.id, task_ids, docker)
+        return {"id": p.id, "kept": kept, "removed_tasks": 0 if kept else len(task_ids)}
 
     @app.post("/api/projects/{ref}/watch")
     def watch_project(ref: str, body: WatchBody, s: Any = S) -> dict[str, Any]:

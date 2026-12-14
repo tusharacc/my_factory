@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from factory.core.ids import slugify
-from factory.core.models import Chat, Project
+from factory.core.models import Chat, Project, TaskStatus
 from factory.git.repo import GitError, default_branch, git, github_slug, remote_url, toplevel
 
 _STACK_MARKERS = {
@@ -119,16 +119,40 @@ def register(session: Session, path: Path, *, watched: bool = False) -> tuple[Pr
     return project, True
 
 
-def unregister(session: Session, ref: str) -> Project:
+# A task in one of these states is still being worked on: cancel it before removing.
+ACTIVE = frozenset(
+    {
+        TaskStatus.QUEUED,
+        TaskStatus.PREPARING,
+        TaskStatus.RUNNING,
+        TaskStatus.NEEDS_INPUT,
+        TaskStatus.AWAITING_APPROVAL,
+        TaskStatus.DELIVERING,
+    }
+)
+
+
+def unregister(session: Session, ref: str, *, purge: bool = False) -> Project:
+    """Stop tracking a project. Without ``purge``, a project with task history is kept
+    (unwatched); with it, the project and its tasks, chats and history are deleted. Its
+    repository, branches and pull requests are never touched. The caller removes the files
+    (``pipeline.actions.forget_files``) once this has been committed."""
     project = get_project(session, ref)
-    if project.tasks:
-        # Keep history: stop watching instead of deleting.
-        project.watched = False
-    else:
-        for chat in session.scalars(select(Chat).where(Chat.project_id == project.id)):
-            session.delete(chat)
-        session.flush()
-        session.delete(project)
+    if project.tasks and not purge:
+        project.watched = False  # keep history: stop watching instead of deleting
+        return project
+    active = [t.id for t in project.tasks if t.status in ACTIVE]
+    if active:
+        raise ProjectError(
+            f"{project.name} has tasks in progress ({', '.join(active)}): "
+            "cancel them first, then remove it"
+        )
+    for task in list(project.tasks):
+        session.delete(task)  # stage runs, questions, events, GitHub links go with it
+    for chat in session.scalars(select(Chat).where(Chat.project_id == project.id)):
+        session.delete(chat)
+    session.flush()
+    session.delete(project)
     return project
 
 

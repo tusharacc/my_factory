@@ -10,6 +10,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from factory.containers.docker import Docker
 from factory.core.config import ConfigError, TaskSize, load_config
 from factory.core.db import Database
 from factory.core.models import Task, TaskSource, TaskStatus
@@ -35,7 +36,7 @@ from factory.core.tasks import (
     request_changes,
 )
 from factory.github.backlog import issue_first
-from factory.pipeline.actions import retry_task
+from factory.pipeline.actions import forget_files, retry_task
 from factory.pipeline.artifacts import AnalystReport
 from factory.pipeline.engine import DELIVERY_FILE, Engine, EngineBusy, gap_lines
 from factory.requirements.docs import analysis_text
@@ -214,16 +215,33 @@ def register_commands(app: typer.Typer) -> None:
             raise _fail(str(exc)) from exc
 
     @app.command("remove")
-    def remove_cmd(project: str, home: HomeOpt = None) -> None:
-        """Unregister a project (kept, but unwatched, if it has task history)."""
-        _, db = _db(home)
+    def remove_cmd(
+        project: str,
+        purge: Annotated[
+            bool, typer.Option("--purge", help="Also delete its task history and files.")
+        ] = False,
+        home: HomeOpt = None,
+    ) -> None:
+        """Unregister a project. With task history it's only unwatched, unless --purge.
+        The repository, its branches and pull requests are never touched."""
+        paths, db = _db(home)
         try:
             with db.session() as s:
-                p = unregister(s, project)
-                kept = bool(p.tasks)
-                console.print(f"[green]✓[/green] {'Unwatched' if kept else 'Removed'} {p.name}")
+                p = get_project(s, project)
+                task_ids = [t.id for t in p.tasks]
+                p = unregister(s, project, purge=purge)
+                pid, name = p.id, p.name
         except ProjectError as exc:
             raise _fail(str(exc)) from exc
+        if task_ids and not purge:
+            console.print(
+                f"[green]✓[/green] Unwatched {name}: it has {len(task_ids)} task(s) of history. "
+                f"Delete it with its history: factory remove {pid} --purge"
+            )
+            return
+        forget_files(paths, pid, task_ids, Docker())
+        extra = f" and {len(task_ids)} task(s) of history" if task_ids else ""
+        console.print(f"[green]✓[/green] Removed {name}{extra}")
 
     @app.command("projects")
     def projects_cmd(home: HomeOpt = None) -> None:

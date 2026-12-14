@@ -6,6 +6,7 @@ import pytest
 from typer.testing import CliRunner
 
 from factory.backends.registry import ENV_FAKE
+from factory.cli import work
 from factory.cli.app import app
 from factory.core.paths import FactoryPaths
 from tests.conftest import sh
@@ -65,7 +66,9 @@ def test_full_cli_flow(scripted: None, local_repo: Path, monkeypatch: pytest.Mon
     assert "app" in projects.output and "no" in projects.output  # implicit = not watched
 
 
-def test_add_remove_and_errors(scripted: None, local_repo: Path, tmp_path: Path) -> None:
+def test_add_remove_and_errors(
+    scripted: None, local_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     r = runner.invoke(app, ["add", str(local_repo)])
     assert r.exit_code == 0 and "Registered" in r.output
     assert "Updated" in runner.invoke(app, ["add", str(local_repo)]).output
@@ -81,7 +84,11 @@ def test_add_remove_and_errors(scripted: None, local_repo: Path, tmp_path: Path)
     assert "No logs" in runner.invoke(app, ["logs", task_id]).output
     assert runner.invoke(app, ["cancel", task_id]).exit_code == 0
     assert runner.invoke(app, ["cancel", task_id]).exit_code == 1
-    assert "Unwatched" in runner.invoke(app, ["remove", "app"]).output
+    kept = runner.invoke(app, ["remove", "app"]).output
+    assert "Unwatched" in kept and "--purge" in kept
+    monkeypatch.setattr(work, "Docker", lambda: None)  # no containers to remove here
+    purged = runner.invoke(app, ["remove", "app", "--purge"])
+    assert purged.exit_code == 0 and "Removed app and 1 task(s) of history" in purged.output
     assert runner.invoke(app, ["remove", "zzz"]).exit_code == 1
 
 
