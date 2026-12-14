@@ -76,7 +76,11 @@ function Thread({ chatId, onChanged }: { chatId: string; onChanged: (gone?: bool
 
   const messages = chat?.messages ?? [];
   const pending = Boolean(chat?.pending || sending);
-  useEffect(() => end.current?.scrollIntoView({ block: "end" }), [messages.length, pending]);
+  useEffect(() => {
+    // a block body: newer browsers return a promise from scrollIntoView, and an effect must
+    // return nothing or a cleanup function
+    end.current?.scrollIntoView({ block: "end" });
+  }, [messages.length, pending]);
 
   const send = async (question: string) => {
     const q = question.trim();

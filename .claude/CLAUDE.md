@@ -40,6 +40,9 @@ A local, multi-LLM software factory: tasks for any repo run through role-based a
 - Task actions shared by CLI and server live in `pipeline/actions.py` / `core/tasks.py`, not in the CLI.
 - Learning (M6): template key `lessons` = learned mistakes; `feedback` is reserved for the developer's approval comments to the Analyst. Learning never fails a task. Scenarios: `tests/integration/test_learning.py`.
 - `factory service` (launchd) tests replace `subprocess.run` and `launch_agents_dir`; never load a real launchd job from tests.
+- Chat (M7): answers come from `git/snapshot.py` (a clone of the default branch under `~/.factory/chat/<project>/repo`, never the user's checkout), mounted `:ro`. Calls outside the pipeline are `Invocation(purpose=...)` with no stage run. Scenarios: `tests/integration/test_chat*.py`.
+- Extensions (M7, ADR-18): `extensions/REGISTRY` is the only place the core names one; the dashboard tab is generic (view model + sandboxed iframe). Keep extension code inside its folder so removing it stays a folder + one line. Archify (third-party) runs only in its own container; its pages are served under `/x/` with signed links and a sandbox CSP, and `/x/` never falls back to the dashboard page (which holds the token). Tests: `tests/integration/test_archify.py` (fake Docker, fake download).
+- Don't run `bin/factory` against the real `~/.factory` from a feature branch with a new migration: it upgrades the user's DB past what `main` knows. Use `FACTORY_HOME=<scratch>`.
 
 ## Quirks
 - macOS sets the hidden flag on `.venv/**/*.pth` (re-applied by `uv run <entrypoint>` and other uv runs); Python 3.12.7 then skips them. pytest uses `pythonpath = ["src"]`; `start.sh` runs `chflags nohidden`; the flag gets re-applied unpredictably, so always run the CLI as `bin/factory` (sets PYTHONPATH=src).

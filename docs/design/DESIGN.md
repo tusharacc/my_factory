@@ -590,7 +590,7 @@ The visual design is original: a dense, calm, "control room" layout. See §11.3.
 | **M4** | Server + dashboard: FastAPI, SSE, overview/projects/task pages, requirements page with Excalidraw editor + diff + approve | The full flow can be driven from the UI |
 | **M5** ✅ | GitHub watcher, comments, answers, attachments, cleanup; `/factory` Claude Code skill; restricted network mode | A labelled issue → draft PR, with Q&A via comments |
 | **M6** ✅ | Learning (feedback, memory), metering caps/fallbacks/stats, `local` backend (+ code-assistant `--non-interactive` patch, tracked as code-assistant issue #13), launchd agent | Stats page; fallback on cap verified; local backend runs a triage (after #13) |
-| **M7** | Project chat (US-16); extension hook + Archify extension (US-17); project detail page; my_factory registered as a project | A chat question about my_factory is answered with `path:line` citations from a read-only container; Archify code analysis and diagram for my_factory open in the dashboard; `factory ext remove archify` leaves no trace |
+| **M7** ✅ | Project chat (US-16); extension hook + Archify extension (US-17); project detail page; my_factory registered as a project | A chat question about my_factory is answered with `path:line` citations from a read-only container; Archify code analysis and diagram for my_factory open in the dashboard; `factory ext remove archify` leaves no trace |
 
 Each milestone goes Developer → QA, with its own commits on a feature branch.
 
@@ -645,7 +645,7 @@ Requirements: US-16, US-17 (REQUIREMENTS §4.10). Decisions: ADR-16..19.
 **Data** (migration `0004`):
 - `chats(id, project_id → projects, title, backend, created_at, updated_at)`
 - `chat_messages(id, chat_id → chats, role user|assistant|error, text, backend, model, commit, seconds, created_at)`
-- `invocations.stage_run_id` becomes nullable, plus a new `invocations.chat_id` (nullable FK). This lets chat calls count towards daily caps; stats report them as the stage family `chat`.
+- `invocations.stage_run_id` becomes nullable, plus a new `invocations.purpose` (`chat`, `archify`, …). This lets calls outside the pipeline count towards daily caps; stats report each purpose as its own stage family.
 
 **Config**: a new role `chat` in `roles` (backend `claude`, fallback `codex`), so `candidates()`, caps and fallback work unchanged. `chat: {history_turns: 6, history_max_chars: 12000, timeout_s: 300}`; this is a project key.
 
@@ -653,7 +653,7 @@ Requirements: US-16, US-17 (REQUIREMENTS §4.10). Decisions: ADR-16..19.
 
 **Run**: `chat/service.py: ask(chat_id, text)`
 1. Store the user message.
-2. Build the prompt from `agents/chat.md`. The template sees:
+2. Build the prompt from `chat/prompt.md` (not a pipeline agent, so not under `agents/`). The template sees:
    - the project name, stack and commit;
    - the project memory;
    - the list of requirements documents on the default branch;
@@ -687,7 +687,7 @@ Events: `chat.message` (user), `chat.writing {backend}`, `chat.message` (assista
 
 **CLI**: `factory chat <project> ["question"] [--chat <id>] [--new]`.
 - With a question it prints the answer; without one it starts a REPL (`/new`, `/exit`).
-- It uses the server when one is running, else runs in-process.
+- It runs in-process; its events still show up live in the dashboard.
 
 **Dashboard**: the Chat tab lists conversations on the left, with the thread on the right.
 - Answers are rendered as Markdown with no raw HTML, and `path:line` is rendered as code.
@@ -769,3 +769,48 @@ Lives in `src/factory/extensions/archify/` (`__init__.py`, `install.py`, `runner
   - signed-URL check, CSP header, path traversal refused.
 - The `chat` template renders with `StrictUndefined` and shows `answers` (existing tests).
 - A live run against my_factory is done manually, with screenshots, after merge.
+
+### 19.7 As built (M7)
+- **Chat** follows §19.2. Exceptions:
+  - The prompt is `chat/prompt.md`.
+  - Usage is recorded as `Invocation(purpose="chat")`.
+  - `factory chat` runs in-process.
+
+  Other details:
+  - The CLI stops the chat container when it exits. The server stops it after `chat.idle_minutes`.
+  - A crash while answering becomes an `error` reply, so a question never waits forever.
+  - The chat container is recreated when the project image changes (label `factory.image`).
+- **Snapshot** (`git/snapshot.py`):
+  - It runs `checkout --force` and `clean -fdx` before every use, so a fresh `--no-checkout` clone gets its files and nothing an earlier reader wrote survives.
+  - An Archify run works on its own throwaway clone of the snapshot, so a chat question moving the snapshot can't change a run in progress.
+- **Extension surface** (`extensions/__init__.py`):
+  - An extension provides `installed / install / remove / view / run / output_dir / register_cli` and a pydantic `settings_model`. The core owns every route:
+    - `GET /api/extensions`;
+    - `GET /api/ext/<name>/projects/<id>`, the view model with signed `url` / `log_url` per run;
+    - `POST …/actions/<action>`;
+    - `GET /x/<name>/<sig>/<project>/<commit>/<run>/<file>`.
+  - Config is read on every request, so `factory ext install` takes effect without a server restart.
+  - Extension commands (`factory archify`) are always registered and refuse while the extension is off.
+- **Signed links** (ADR-19):
+  - The signature is a path segment that covers one run folder, so a page's relative links (its JSON, assets) keep working, and the link opens the same way in a new tab.
+  - Responses carry `Content-Security-Policy: sandbox allow-scripts allow-downloads allow-popups allow-modals; connect-src 'none'; form-action 'none'; frame-ancestors 'self'`.
+  - `/x/…` never falls back to the dashboard page.
+  - The dashboard page itself is sent with `frame-ancestors 'none'` / `X-Frame-Options: DENY`, because it carries the API token.
+- **Archify image**:
+  - `factory/archify:<hash>` is built `FROM` the toolchain image, adding `chromium`, fonts, the skill at `/opt/archify`, and `/opt/archify-chrome` (Chromium with `--no-sandbox`: the container is the sandbox).
+  - `ARCHIFY_UPDATE_CHECK_DISABLED=1` and `ARCHIFY_UPDATE_NOTICE_DISABLED=1` are set.
+  - Code analysis runs as `docker run --rm --network none`, with no credentials and the copy mounted `:ro`, using `code-analysis prepare … --language <lang>`. Its JSON receipt gives the summary ("62 files analysed · 14 findings: 2 warnings, 12 info") or the first diagnostic.
+  - The diagram agent works in `/out`, with the repo at `/workspace:ro`, and is recorded as `Invocation(purpose="archify")`.
+  - Each run writes `run.json` and `run.log` next to its output.
+- **Repository identity**:
+  - The run's throwaway copy is mounted at `/src/<project name>`, because Archify names its pages after that folder.
+  - The copy's `origin` is set to the project's remote with any credentials stripped, or to `https://local.invalid/<project-id>.git` when the project has none. Archify's repository-evidence gate rejects local paths and wants the cited URL to match `origin`.
+  - Without this, the first live diagram run failed on claude and was only rescued by codex's workaround.
+- **Run summaries**: the summary drops sandbox links and is clipped at a sentence (800 characters). The dashboard clamps it to two lines and shows the full text on hover.
+- **Languages**: the analysis picker lists Archify adapters with at least 5 tracked files, most files first. For my_factory that is Python, then JS/TS (the dashboard).
+- **Verified live** (2026-12-14, Docker 29, arm64):
+  - a chat question about my_factory answered by claude in a read-only container in about 20 s, with `path:line` citations;
+  - `factory ext install archify` (download, checksum, image) took 48 s;
+  - code analysis of my_factory took about 3 s per language.
+  - an architecture diagram of my_factory was drawn by claude in 79 s: all four finalize gates passed and 35 source references were verified.
+  - the dashboard Chat, Architecture and Projects views were screenshot-checked.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import subprocess
 import tarfile
 import time
 from collections.abc import Iterator
@@ -248,7 +249,7 @@ def test_analysis_runs_offline_on_an_immutable_copy(
     assert run.message == "7 files analysed · 3 findings: 1 warning, 2 info"
     call = next(c for c in ext.docker.calls if c[:2] == ("run", "--rm"))  # type: ignore[attr-defined]
     joined = " ".join(call)
-    assert "--network none" in joined and ":/workspace:ro" in joined
+    assert "--network none" in joined and f":/src/{local_repo.name}:ro" in joined
     assert "--cap-drop ALL" in joined and joined.endswith("--language py")
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in joined and "factory-cred" not in joined
     out = home.home / "archify" / info.id
@@ -299,10 +300,14 @@ def test_diagram_is_drawn_by_an_agent_in_the_archify_image(
     assert run.path and run.path.endswith("/architecture/architecture.html")
     req = fakes.codex.calls[0]
     assert req.stage == "archify" and req.sandboxed and str(req.workspace) == "/out"
-    assert "/opt/archify/SKILL.md" in req.prompt and "--repo-root /workspace" in req.prompt
+    assert (
+        "/opt/archify/SKILL.md" in req.prompt
+        and f"--repo-root /src/{local_repo.name}" in req.prompt
+    )
+    assert "https://local.invalid/" in req.prompt  # the origin Archify's evidence must cite
     create = next(c for c in ext.docker.calls if c[0] == "create")  # type: ignore[attr-defined]
     joined = " ".join(create)
-    assert ":/workspace:ro" in joined and "factory.ext=archify" in joined
+    assert f":/src/{local_repo.name}:ro" in joined and "factory.ext=archify" in joined
     assert "factory.task" not in joined
     assert ext.docker.calls[-1][0] == "rm"  # type: ignore[attr-defined]
 
@@ -510,3 +515,50 @@ def test_install_fetch_errors(home: FactoryPaths, db: Database, ext: Archify) ->
     with pytest.raises(exts.ExtensionError, match="download failed: no network"):
         ext.install(ctx_of(home, db), None)
     assert inst.manifest(ctx_of(home, db)) is None
+
+
+def test_origin_is_a_url_archify_accepts(local_repo: Path) -> None:
+    def info(remote: str | None) -> exts.ProjectInfo:
+        return exts.ProjectInfo("p-1", "p", local_repo, "main", [], remote)
+
+    assert arun.origin_url(info(None)) == "https://local.invalid/p-1.git"
+    assert arun.origin_url(info("/Users/me/repo")) == "https://local.invalid/p-1.git"
+    assert (
+        arun.origin_url(info("https://x-access-token:secret@github.com/o/r.git"))
+        == "https://github.com/o/r.git"
+    )
+    assert arun.origin_url(info("git@github.com:o/r.git")) == "git@github.com:o/r.git"
+
+
+def test_diagram_summary_drops_sandbox_links() -> None:
+    text = "The [diagram](sandbox:/out/architecture.html) passed.\nThe (sandbox:/out/c.json) too."
+    assert arun._plain(text) == "The diagram passed. The too."
+
+
+def test_work_copy_origin_is_never_a_local_path(
+    home: FactoryPaths, db: Database, local_repo: Path
+) -> None:
+    info = project(db, py_repo(local_repo))
+    work = home.home / "w" / ".work"
+    commit = arun._checkout(ctx_of(home, db), info, work)
+    origin = subprocess.run(
+        ["git", "remote", "get-url", "origin"], cwd=work, capture_output=True, text=True
+    ).stdout.strip()
+    assert origin == arun.origin_url(info) and len(commit) == 40
+
+
+def test_copy_is_mounted_under_the_project_name(local_repo: Path) -> None:
+    def mount(name: str) -> str:
+        return str(arun.repo_mount(exts.ProjectInfo("p-1", name, local_repo, None, [])))
+
+    assert mount("my_factory") == "/src/my_factory"
+    assert mount("My App/../x") == "/src/My-App-..-x"
+    assert mount("..") == "/src/p-1"
+
+
+def test_long_summaries_end_at_a_sentence() -> None:
+    text = "First sentence is here. " * 10 + "Last words that run on"
+    clipped = arun._clip(text, 100)
+    assert len(clipped) <= 100 and clipped.endswith("here.")
+    assert arun._clip("short", 100) == "short"
+    assert arun._clip("a" * 60 + " " + "b" * 60, 100) == "a" * 60 + "…"

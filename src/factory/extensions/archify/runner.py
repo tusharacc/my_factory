@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from collections import Counter
 from datetime import UTC, datetime
 from importlib.resources import files
 from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 from jinja2 import Environment, StrictUndefined
 
@@ -35,7 +37,16 @@ from .install import SKILL_DIR, manifest
 
 RUN_FILE = "run.json"
 LOG_FILE = "run.log"
-WORKSPACE = Path("/workspace")
+SOURCES = PurePosixPath("/src")
+
+
+def repo_mount(project: ProjectInfo) -> Path:
+    """Where the copy is mounted: Archify names its pages after this folder, so it is the
+    project's name (``/src/my_factory``), not a generic ``/workspace``."""
+    name = re.sub(r"[^\w.-]+", "-", project.name).strip(".-") or project.id
+    return Path(str(SOURCES / name))
+
+
 OUT = Path("/out")
 
 # Archify's adapters, by file extension
@@ -89,8 +100,24 @@ def _write_run(folder: Path, run: Run) -> Run:
     return run
 
 
+def origin_url(project: ProjectInfo) -> str:
+    """The URL the copy's ``origin`` gets: Archify's repository evidence wants a
+    credential-free HTTP(S) or SSH URL that matches ``origin``, never a local path. The
+    project's own remote when it has one, else a name that can't resolve."""
+    remote = (project.remote or "").strip()
+    if remote.startswith(("https://", "http://")):
+        url = urlsplit(remote)
+        host = url.hostname or ""
+        netloc = f"{host}:{url.port}" if url.port else host
+        return urlunsplit((url.scheme, netloc, url.path, "", ""))
+    if remote.startswith("ssh://") or re.fullmatch(r"[\w.-]+@[\w.-]+:[^\s]+", remote):
+        return remote
+    return f"https://local.invalid/{project.id}.git"
+
+
 def _checkout(ctx: ExtContext, project: ProjectInfo, work: Path) -> str:
-    """An immutable copy of the default branch's newest commit at ``work``; returns it."""
+    """An immutable copy of the default branch's newest commit at ``work``; returns it.
+    Its ``origin`` is :func:`origin_url`, never the snapshot's path."""
     branch = project.branch or default_branch(project.path)
     try:
         snap = refresh(ctx.paths, project.id, project.path, branch)
@@ -106,6 +133,7 @@ def _checkout(ctx: ExtContext, project: ProjectInfo, work: Path) -> str:
             cwd=work.parent,
         )
         git("checkout", "--quiet", "--detach", snap.commit, cwd=work)
+        git("remote", "set-url", "origin", origin_url(project), cwd=work)
     except GitError as exc:
         shutil.rmtree(work, ignore_errors=True)
         raise ExtensionError(str(exc)) from exc
@@ -203,7 +231,7 @@ def analysis(
         "--network",
         "none",
         "-v",
-        f"{work.resolve()}:{WORKSPACE}:ro",
+        f"{work.resolve()}:{repo_mount(project)}:ro",
         "-v",
         f"{folder.resolve()}:{OUT}",
         "-w",
@@ -213,7 +241,7 @@ def analysis(
         f"{SKILL_DIR}/bin/archify.mjs",
         "code-analysis",
         "prepare",
-        str(WORKSPACE),
+        str(repo_mount(project)),
         "--out",
         str(OUT),
         "--language",
@@ -321,7 +349,7 @@ def diagram(
     (folder / ".agent").mkdir(parents=True)
     run_id = f"{commit[:12]}/architecture"
     name = f"factory-archify-{project.id}"
-    mounts = {work: WORKSPACE, folder: OUT}
+    mounts = {work: repo_mount(project), folder: OUT}
     env = TaskEnv(
         f"archify-{project.id}", project.id, project.path, project.stack, work, folder, ctx.cfg
     )
@@ -342,8 +370,9 @@ def diagram(
         executor = DockerExecutor(docker, name, mounts, exec_env)
         prompt = render_prompt(
             project=project.name,
-            repo=str(WORKSPACE),
+            repo=str(repo_mount(project)),
             commit=commit[:12],
+            origin=origin_url(project),
             skill=SKILL_DIR,
             out=str(OUT),
         )
@@ -362,7 +391,7 @@ def diagram(
     html = folder / "architecture.html"
     ok = html.is_file()
     if ok:
-        message = (answer or "diagram ready").strip()
+        message = _plain(answer or "") or "diagram ready"
     else:
         message = "; ".join(problems) or (answer or "the agent didn't produce architecture.html")
     run = Run(
@@ -371,13 +400,31 @@ def diagram(
         status="ok" if ok else "failed",
         at=_now(),
         commit=commit,
-        message=message[:800],
+        message=_clip(message, 800),
         path=f"{run_id}/architecture.html" if ok else None,
         log=f"{run_id}/{LOG_FILE}",
     )
     _write_run(folder, run)
     prune(root, int(ctx.settings.keep))
     return run
+
+
+def _clip(text: str, limit: int) -> str:
+    """At most ``limit`` characters, ending at a sentence (or word) when it has to cut."""
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 1]
+    end = cut.rfind(". ")
+    if end > limit // 2:
+        return cut[: end + 1]
+    return cut.rsplit(" ", 1)[0] + "…"
+
+
+def _plain(text: str) -> str:
+    """The agent's summary without links to its sandbox paths (they mean nothing here)."""
+    text = re.sub(r"\[([^\]]*)\]\((?:sandbox:|/out/)[^)]*\)", r"\1", text)
+    text = re.sub(r"\s*\((?:sandbox:)?/out/[^)\s]*\)", "", text)
+    return " ".join(text.split())
 
 
 def _agent(

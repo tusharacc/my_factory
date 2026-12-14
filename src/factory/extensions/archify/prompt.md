@@ -1,6 +1,7 @@
 Create an interactive architecture diagram of the **{{ project }}** repository with Archify.
 
 - The repository is at `{{ repo }}` (read-only), at commit `{{ commit }}`.
+  Its `origin` is `{{ origin }}`: use exactly that as `meta.repository.url`.
 - Archify is installed at `{{ skill }}`. Read `{{ skill }}/SKILL.md` first and follow it, then
   `{{ skill }}/references/repository-authoring.md` for a code-backed diagram. Use
   `node {{ skill }}/bin/archify.mjs` wherever the skill says `node bin/archify.mjs`.
@@ -16,5 +17,5 @@ What to produce:
    and rerun it. Don't offer or run Code Analysis, don't open a browser for the user, don't
    check for or mention updates.
 
-Finish with one short paragraph: what the diagram shows and whether finalize passed. If it
-didn't pass, say which gate failed.
+Finish with one short paragraph, without links or file paths: what the diagram shows and
+whether finalize passed. If it didn't pass, say which gate failed.

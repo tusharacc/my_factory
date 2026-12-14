@@ -47,10 +47,13 @@ class ProjectInfo:
     path: Path
     branch: str | None
     stack: list[str]
+    remote: str | None = None
 
     @classmethod
     def of(cls, p: Project) -> ProjectInfo:
-        return cls(p.id, p.name, Path(p.path), p.default_branch, p.stack.get("languages", []))
+        return cls(
+            p.id, p.name, Path(p.path), p.default_branch, p.stack.get("languages", []), p.remote
+        )
 
 
 @dataclass

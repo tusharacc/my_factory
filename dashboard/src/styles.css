@@ -2316,6 +2316,14 @@ button.gap-uc {
 .ext-view-bar .brief-text {
   flex: 1 1 20rem;
 }
+.ext-summary {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  max-width: 90ch;
+}
 .ext-view iframe {
   display: block;
   width: 100%;

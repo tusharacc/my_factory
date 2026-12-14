@@ -44,7 +44,7 @@ function RunView({ run }: { run: ExtRun }) {
   return (
     <div className="ext-view">
       <p className="ext-view-bar">
-        <span className="brief-text">{run.message}</span>
+        <span className="brief-text ext-summary" title={run.message}>{run.message}</span>
         <a className="button is-small" href={run.url} target="_blank" rel="noopener noreferrer">Open in a new tab</a>
         {run.log_url && <a className="button is-small is-quiet" href={run.log_url} target="_blank" rel="noopener noreferrer">Log</a>}
       </p>
