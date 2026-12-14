@@ -18,7 +18,6 @@ from factory.chat.service import ChatService
 from factory.containers.runtime import HostRuntime
 from factory.core.db import Database
 from factory.core.paths import FactoryPaths
-from factory.server.app import create_app
 from tests.conftest import FakeGitHub
 from tests.integration.test_engine import Fakes, step
 from tests.integration.test_server import Harness
@@ -35,9 +34,7 @@ class ChatHarness(Harness):
             runtime=HostRuntime(),
             idle_stop=False,
         )
-        self.app = create_app(
-            home, db=db, runner=self.runner, github=gh, poll_s=0.01, chats=self.chats
-        )
+        self.app = self.make_app(chats=self.chats)
         self.client = TestClient(self.app, headers={"X-Factory-Token": self.token})
 
     def settle(self, chat_id: str) -> dict[str, Any]:

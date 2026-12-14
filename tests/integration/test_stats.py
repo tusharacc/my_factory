@@ -68,7 +68,7 @@ def test_history_api(
 ) -> None:
     h = Harness(home, db, fake_github)
     p = h.post("/api/projects", {"path": str(gh_repo)}, code=201)
-    h.post("/api/tasks", {"project": p["id"], "text": "Fix add()"}, code=201)
+    h.new_task(p["id"], "Fix add()")
     h.wait()
     data = h.get("/api/stats/history", params={"days": 14})
     assert len(data["days"]) == 14 and data["tasks"]["total"] == 1

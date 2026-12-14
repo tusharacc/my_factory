@@ -4,6 +4,7 @@ import { api, type Chat, type ChatMessage } from "../api";
 import { useEventStream, useLive } from "../live";
 import { navigate } from "../router";
 import { ago } from "../stations";
+import { IssueDraft, IssueList } from "./IssueDraft";
 import { Markdown } from "./Markdown";
 
 const SUGGESTIONS = [
@@ -12,7 +13,15 @@ const SUGGESTIONS = [
   "Which parts are tested, and how do I run the tests?",
 ];
 
-function Message({ m }: { m: ChatMessage }) {
+interface IssueContext {
+  project: string;
+  github: string | null; // issues need a GitHub repo
+  chatId: string;
+  reload: () => void;
+}
+
+function Message({ m, ctx }: { m: ChatMessage; ctx: IssueContext }) {
+  const [draft, setDraft] = useState<string | null>(null);
   if (m.role === "user") {
     return (
       <li className="chat-msg is-user">
@@ -31,17 +40,38 @@ function Message({ m }: { m: ChatMessage }) {
   }
   return (
     <li className="chat-msg is-answer">
-      <Markdown text={m.text} />
+      <Markdown
+        text={m.text}
+        itemAction={ctx.github ? (item) => (
+          <button className="item-issue" onClick={() => setDraft(item)}
+            title={`Make a GitHub issue in ${ctx.github} from this item`}>
+            Make issue
+          </button>
+        ) : undefined}
+      />
       <p className="chat-meta">
         {m.backend}
         {m.seconds != null && <> · {Math.round(m.seconds)} s</>}
         {m.commit && <> · read at <code>{m.commit.slice(0, 10)}</code></>}
+        {ctx.github && draft === null && (
+          <button className="link-button" onClick={() => setDraft(m.text)}>Make an issue from this answer</button>
+        )}
       </p>
+      {draft !== null && (
+        <IssueDraft chatId={ctx.chatId} messageId={m.id} text={draft}
+          onCancel={() => setDraft(null)} onDone={() => { setDraft(null); ctx.reload(); }} />
+      )}
+      {m.issues.length > 0 && <IssueList project={ctx.project} issues={m.issues} onChanged={ctx.reload} />}
     </li>
   );
 }
 
-function Thread({ chatId, onChanged }: { chatId: string; onChanged: (gone?: boolean) => void }) {
+function Thread({ chatId, project, github, onChanged }: {
+  chatId: string;
+  project: string;
+  github: string | null;
+  onChanged: (gone?: boolean) => void;
+}) {
   const [chat, setChat] = useState<Chat | null>(null);
   const [text, setText] = useState("");
   const [sending, setSending] = useState<string | null>(null);
@@ -173,7 +203,7 @@ function Thread({ chatId, onChanged }: { chatId: string; onChanged: (gone?: bool
             </div>
           </li>
         )}
-        {shown.map((m) => <Message key={m.id} m={m} />)}
+        {shown.map((m) => <Message key={m.id} m={m} ctx={{ project, github, chatId, reload: load }} />)}
         {pending && (
           <li className="chat-msg is-writing" role="status">
             <span className="pulse" aria-hidden="true" />
@@ -193,7 +223,11 @@ function Thread({ chatId, onChanged }: { chatId: string; onChanged: (gone?: bool
   );
 }
 
-export function ChatPanel({ project, selected }: { project: string; selected: string | null }) {
+export function ChatPanel({ project, github, selected }: {
+  project: string;
+  github: string | null;
+  selected: string | null;
+}) {
   const [chats, setChats] = useState<Chat[] | null>(null);
   const [error, setError] = useState("");
 
@@ -243,7 +277,7 @@ export function ChatPanel({ project, selected }: { project: string; selected: st
         {error && <p className="form-error" role="alert">{error}</p>}
       </nav>
       {current ? (
-        <Thread key={current} chatId={current} onChanged={(gone?: boolean) => { load(); if (gone) select(null); }} />
+        <Thread key={current} chatId={current} project={project} github={github} onChanged={(gone?: boolean) => { load(); if (gone) select(null); }} />
       ) : (
         <p className="empty">Opening a conversation…</p>
       )}

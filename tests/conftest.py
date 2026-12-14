@@ -1,8 +1,10 @@
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from factory.core.paths import ENV_HOME, FactoryPaths
+from factory.github.client import Comment, GitHubError, Issue
 
 
 @pytest.fixture
@@ -94,3 +96,95 @@ class FakeGitHub:
 @pytest.fixture
 def fake_github() -> FakeGitHub:
     return FakeGitHub()
+
+
+@dataclass
+class FakeIssues:
+    issues: dict[str, list[Issue]] = field(default_factory=dict)
+    thread: dict[tuple[str, int], list[Comment]] = field(default_factory=dict)
+    prs: dict[str, str] = field(default_factory=dict)
+    files: dict[str, bytes] = field(default_factory=dict)
+    fail: GitHubError | None = None
+    calls: list[str] = field(default_factory=list)
+    _next: int = 100
+
+    def open_issues(self, repo: str, label: str) -> list[Issue]:
+        self.calls.append(f"issues {repo} {label}")
+        if self.fail:
+            raise self.fail
+        # fixtures added by hand carry no labels: they count as labelled
+        return [i for i in self.issues.get(repo, []) if not i.labels or label in i.labels]
+
+    def create_issue(self, repo: str, title: str, body: str, labels: tuple[str, ...] = ()) -> Issue:
+        self.calls.append(f"create {repo} {title} {','.join(labels)}")
+        if self.fail:
+            raise self.fail
+        self._next += 1
+        number = self._next
+        issue = Issue(
+            number,
+            title,
+            body,
+            tuple(labels) or ("backlog",),
+            "me",
+            f"https://github.com/{repo}/issues/{number}",
+        )
+        self.issues.setdefault(repo, []).append(issue)
+        return issue
+
+    def add_labels(self, repo: str, number: int, labels: tuple[str, ...]) -> None:
+        self.calls.append(f"label {repo}#{number} {','.join(labels)}")
+        if self.fail:
+            raise self.fail
+        found = self.issues.setdefault(repo, [])
+        for k, i in enumerate(found):
+            if i.number == number:
+                found[k] = Issue(
+                    i.number,
+                    i.title,
+                    i.body,
+                    tuple(dict.fromkeys((*i.labels, *labels))),
+                    i.author,
+                    i.url,
+                )
+                return
+        raise GitHubError(f"no issue #{number}")
+
+    def labelled(self, repo: str, number: int) -> tuple[str, ...]:
+        return next(i.labels for i in self.issues.get(repo, []) if i.number == number)
+
+    def comments(self, repo: str, number: int, after: int | None) -> list[Comment]:
+        return [c for c in self.thread.get((repo, number), []) if after is None or c.id > after]
+
+    def comment(self, repo: str, number: int, body: str) -> int:
+        self._next += 1
+        self.thread.setdefault((repo, number), []).append(Comment(self._next, body, "me", "OWNER"))
+        return self._next
+
+    def reply(self, number: int, body: str, association: str = "OWNER") -> None:
+        self._next += 1
+        self.thread.setdefault(("o/r", number), []).append(
+            Comment(self._next, body, "dev", association)
+        )
+
+    def ours(self, number: int) -> list[str]:
+        return [c.body for c in self.thread.get(("o/r", number), []) if "factory:" in c.body]
+
+    def pr_state(self, repo: str, url: str) -> str:
+        return self.prs.get(url, "OPEN")
+
+    def download(self, url: str) -> bytes:
+        if url not in self.files:
+            raise GitHubError("404")
+        return self.files[url]
+
+
+@pytest.fixture(autouse=True)
+def no_real_github(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server built without an issue client must never reach the real GitHub."""
+
+    class Refuse:
+        def __getattr__(self, name: str) -> Any:
+            raise AssertionError(f"a test called the real GitHub ({name}); pass issues=")
+
+    monkeypatch.setattr("factory.server.app.GhIssues", Refuse)

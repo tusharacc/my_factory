@@ -23,7 +23,7 @@ from typing import Any
 
 from jinja2 import Environment, StrictUndefined
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from factory.backends.base import AgentRequest, ErrorKind
 from factory.backends.registry import BackendRegistry, BackendUnavailable
@@ -32,11 +32,12 @@ from factory.containers.images import ImageError
 from factory.containers.runtime import ChatRuntime, TaskEnv, runtime_for
 from factory.core.config import ConfigError, FactoryConfig, Role, load_config
 from factory.core.db import Database
-from factory.core.models import Chat, ChatMessage, Invocation, Project
+from factory.core.models import Chat, ChatIssue, ChatMessage, Invocation, Project
 from factory.core.paths import FactoryPaths
 from factory.core.tasks import emit, title_from
 from factory.git.repo import GitError, default_branch, git
 from factory.git.snapshot import Snapshot, refresh
+from factory.github.backlog import task_for_issue
 from factory.learning import memory as project_memory
 from factory.metering import candidates, over_cap
 from factory.pipeline.engine import _backend_env, _model_name, error_detail
@@ -114,6 +115,22 @@ def message_view(m: ChatMessage) -> dict[str, Any]:
         "commit": m.commit,
         "seconds": m.seconds,
         "created_at": _iso(m.created_at),
+        "issues": [issue_view(i) for i in m.issues],
+    }
+
+
+def issue_view(i: ChatIssue) -> dict[str, Any]:
+    """An issue filed from an answer; ``task`` once the watcher has picked it up."""
+    session = object_session(i)
+    task = task_for_issue(session, i.repo, i.number) if session is not None else None
+    return {
+        "id": i.id,
+        "repo": i.repo,
+        "number": i.number,
+        "url": i.url,
+        "title": i.title,
+        "task": task,
+        "created_at": _iso(i.created_at),
     }
 
 

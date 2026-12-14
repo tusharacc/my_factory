@@ -34,6 +34,7 @@ from factory.core.tasks import (
     pending_questions,
     request_changes,
 )
+from factory.github.backlog import issue_first
 from factory.pipeline.actions import retry_task
 from factory.pipeline.artifacts import AnalystReport
 from factory.pipeline.engine import DELIVERY_FILE, Engine, EngineBusy, gap_lines
@@ -311,10 +312,25 @@ def register_commands(app: typer.Typer) -> None:
         try:
             with db.session() as s:
                 proj = _resolve_project(s, project)
-                task = create_task(s, proj, text, size=size, source=TaskSource.CLAUDE_CODE)
-                task_id, title, name = task.id, task.title, proj.name
+                if issue_first(proj):  # §20: a GitHub project's work starts as an issue
+                    pid = proj.id
+                    task_id = None
+                else:
+                    task = create_task(s, proj, text, size=size, source=TaskSource.CLAUDE_CODE)
+                    task_id, title, name = task.id, task.title, proj.name
         except (ProjectError, TaskError) as exc:
             raise _fail(str(exc)) from exc
+        if task_id is None:
+            from factory.cli.issues import file_via_server, report
+
+            try:
+                issue_server, out = file_via_server(
+                    paths, pid, text, size, start=True, source=TaskSource.CLAUDE_CODE.value
+                )
+            except ServerError as exc:
+                raise _fail(str(exc)) from exc
+            report(issue_server, out)
+            return
         server = _server(paths)
         try:
             if server is None:
@@ -352,6 +368,11 @@ def register_commands(app: typer.Typer) -> None:
         try:
             with db.session() as s:
                 proj = _resolve_project(s, project)
+                if issue_first(proj):
+                    console.print(
+                        f"  note: {proj.name}'s work normally starts from a GitHub issue "
+                        "(`factory issue new`); running this one locally, without an issue"
+                    )
                 task = create_task(s, proj, text, size=size)
                 task_id = task.id
                 console.print(f"[bold]{task_id}[/bold] queued for {proj.name}: {task.title}")

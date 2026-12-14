@@ -33,6 +33,7 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.responses import Response
 
 from factory import extensions as exts
+from factory.chat.issues import file_from_chat
 from factory.chat.service import (
     ChatError,
     ChatService,
@@ -40,6 +41,7 @@ from factory.chat.service import (
     create_chat,
     delete_chat,
     get_chat,
+    issue_view,
     list_chats,
     rename_chat,
 )
@@ -72,6 +74,15 @@ from factory.extensions import signing
 from factory.extensions.jobs import ExtJobs
 from factory.git.delivery import GhCli, GitHubClient
 from factory.git.repo import GitError, Workspace, github_slug
+from factory.github.backlog import (
+    BacklogError,
+    file_issue,
+    issue_first,
+    split_text,
+    start_issue,
+    task_for_issue,
+)
+from factory.github.client import GhIssues, GitHubError, IssueClient
 from factory.github.watcher import Watcher
 from factory.metering import history, used_today
 from factory.pipeline.actions import retry_task
@@ -124,6 +135,14 @@ class NewTask(BaseModel):
     text: str
     size: TaskSize | None = None
     start: bool = True
+    # where the request came from; a GitHub project's issue says so (issue-first, §20)
+    source: TaskSource = TaskSource.DASHBOARD
+
+
+class NewChatIssue(BaseModel):
+    message_id: int
+    title: str
+    text: str
 
 
 class AnalyzeBody(BaseModel):
@@ -294,6 +313,7 @@ def create_app(
     docker: Docker | None = None,
     watcher: Watcher | None = None,
     chats: ChatService | None = None,
+    issues: IssueClient | None = None,
 ) -> FastAPI:
     """``watcher``: poll GitHub issues in a background thread while the server runs (M5)."""
     paths.ensure()
@@ -313,11 +333,13 @@ def create_app(
     ext_jobs = ExtJobs(db, paths)
 
     stop_watching = threading.Event()
+    issue_client: IssueClient = issues or (watcher.client if watcher else GhIssues())
+    if watcher is not None:
+        watcher.on_queued = runner.submit  # also for polls a request triggers (issue-first)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         if watcher is not None:
-            watcher.on_queued = runner.submit
             threading.Thread(
                 target=watcher.run_forever,
                 args=(stop_watching, cfg.github.poll_seconds),
@@ -490,11 +512,89 @@ def create_app(
         if body.size == TaskSize.ANALYSIS:
             raise HTTPException(422, "use the project's Analyze action for analysis")
         proj = _project(s, body.project)
+        if issue_first(proj):
+            return _issue_task(s, proj, body)
         t = create_task(s, proj, body.text, size=body.size, source=TaskSource.DASHBOARD)
         s.commit()
         if body.start:
             runner.submit(t.id)
         return task_summary(t)
+
+    # ------------------------------------------------- issue-first work (§20)
+
+    VIA = {
+        TaskSource.DASHBOARD: "the my_factory dashboard",
+        TaskSource.CLAUDE_CODE: "Claude Code (`/factory`)",
+        TaskSource.CLI: "the `factory` CLI",
+    }
+
+    def _pull(project_id: str, repo: str, number: int) -> tuple[dict[str, Any] | None, str]:
+        """Let the watcher pick the issue up now; ``(task, note)``."""
+        if watcher is None:
+            return None, (
+                "The issue watcher is off (`factory serve --no-watch`); the task starts when "
+                "the server watches GitHub again."
+            )
+        result = watcher.poll_project(project_id)
+        with db.session() as fresh:
+            task_id = task_for_issue(fresh, repo, number)
+            task = fresh.get(Task, task_id) if task_id else None
+            summary = task_summary(task) if task else None
+        if summary:
+            return summary, ""
+        why = "; ".join(result.errors)
+        return None, f"The watcher will pick it up at its next poll{f' ({why})' if why else ''}."
+
+    def _issue_view(repo: str, number: int, url: str, title: str) -> dict[str, Any]:
+        return {"repo": repo, "number": number, "url": url, "title": title}
+
+    def _issue_task(s: Any, proj: Project, body: NewTask) -> dict[str, Any]:
+        """A GitHub project's new work is an issue: labelled (and picked up now) to start
+        it, or left in the backlog with ``start: false``."""
+        try:
+            title, text = split_text(body.text)
+            via = VIA.get(body.source, "my_factory")
+            text = "\n\n".join(t for t in (text, f"---\n<sub>Filed from {via}.</sub>") if t)
+            filed = file_issue(
+                issue_client,
+                s,
+                proj,
+                title,
+                text,
+                label=cfg.github.label,
+                start=body.start,
+                size=body.size,
+            )
+        except BacklogError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except (GitHubError, ProjectError) as exc:
+            raise HTTPException(502, f"GitHub: {exc}") from exc
+        s.commit()
+        task, note = (
+            _pull(proj.id, filed.repo, filed.number)
+            if body.start
+            else (None, f"It waits in the backlog: add the `{cfg.github.label}` label to start.")
+        )
+        return {
+            "issue": _issue_view(filed.repo, filed.number, filed.url, filed.title),
+            "task": task,
+            "note": note,
+        }
+
+    @app.post("/api/projects/{ref}/issues/{number}/start")
+    def start_backlog_issue(ref: str, number: int, s: Any = S) -> dict[str, Any]:
+        """Pull a backlog issue in: label it, watch the project, pick it up now."""
+        proj = _project(s, ref)
+        try:
+            start_issue(issue_client, s, proj, number, label=cfg.github.label)
+        except BacklogError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except (GitHubError, ProjectError) as exc:
+            raise HTTPException(502, f"GitHub: {exc}") from exc
+        repo = github_slug(proj.remote) or ""
+        s.commit()
+        task, note = _pull(proj.id, repo, number)
+        return {"repo": repo, "number": number, "task": task, "note": note}
 
     @app.get("/api/tasks/{ref}")
     def task(ref: str, s: Any = S) -> dict[str, Any]:
@@ -796,6 +896,29 @@ def create_app(
             raise HTTPException(409, "an answer is still being written; delete it afterwards")
         delete_chat(s, ref)
         return {"deleted": ref}
+
+    @app.post("/api/chats/{ref}/issues", status_code=201)
+    def chat_issue(ref: str, body: NewChatIssue, s: Any = S) -> dict[str, Any]:
+        """A backlog GitHub issue from an answer (§20): nothing starts until it's pulled in."""
+        _chat(s, ref)
+        if not body.title.strip():
+            raise HTTPException(422, "an issue needs a title")
+        try:
+            issue = file_from_chat(
+                issue_client,
+                s,
+                ref,
+                body.message_id,
+                body.title,
+                body.text,
+                label=cfg.github.label,
+            )
+        except ChatError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except GitHubError as exc:
+            raise HTTPException(502, f"GitHub: {exc}") from exc
+        s.commit()
+        return issue_view(issue)
 
     @app.post("/api/chats/{ref}/messages", status_code=202)
     def ask(ref: str, body: ChatQuestion, s: Any = S) -> dict[str, Any]:

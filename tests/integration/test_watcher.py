@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
@@ -12,56 +11,14 @@ from factory.core.db import Database
 from factory.core.models import GitHubLink, Project, Task, TaskSource, TaskStatus
 from factory.core.paths import FactoryPaths
 from factory.core.projects import ProjectError, register, set_watched
-from factory.github.client import Comment, GitHubError, Issue
+from factory.github.client import GitHubError, Issue
 from factory.github.watcher import Watcher, image_urls, marker
-from tests.conftest import FakeGitHub, make_repo
+from tests.conftest import FakeGitHub, FakeIssues, make_repo
 from tests.integration.test_engine import FAIL, REQ_FILE, REQ_V1, TRIAGE_BUG, step
 from tests.integration.test_server import Harness
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 16
 IMG = "https://github.com/user-attachments/assets/1111"
-
-
-@dataclass
-class FakeIssues:
-    issues: dict[str, list[Issue]] = field(default_factory=dict)
-    thread: dict[tuple[str, int], list[Comment]] = field(default_factory=dict)
-    prs: dict[str, str] = field(default_factory=dict)
-    files: dict[str, bytes] = field(default_factory=dict)
-    fail: GitHubError | None = None
-    calls: list[str] = field(default_factory=list)
-    _next: int = 100
-
-    def open_issues(self, repo: str, label: str) -> list[Issue]:
-        self.calls.append(f"issues {repo} {label}")
-        if self.fail:
-            raise self.fail
-        return list(self.issues.get(repo, []))
-
-    def comments(self, repo: str, number: int, after: int | None) -> list[Comment]:
-        return [c for c in self.thread.get((repo, number), []) if after is None or c.id > after]
-
-    def comment(self, repo: str, number: int, body: str) -> int:
-        self._next += 1
-        self.thread.setdefault((repo, number), []).append(Comment(self._next, body, "me", "OWNER"))
-        return self._next
-
-    def reply(self, number: int, body: str, association: str = "OWNER") -> None:
-        self._next += 1
-        self.thread.setdefault(("o/r", number), []).append(
-            Comment(self._next, body, "dev", association)
-        )
-
-    def ours(self, number: int) -> list[str]:
-        return [c.body for c in self.thread.get(("o/r", number), []) if "factory:" in c.body]
-
-    def pr_state(self, repo: str, url: str) -> str:
-        return self.prs.get(url, "OPEN")
-
-    def download(self, url: str) -> bytes:
-        if url not in self.files:
-            raise GitHubError("404")
-        return self.files[url]
 
 
 class W:

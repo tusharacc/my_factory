@@ -318,6 +318,25 @@ export interface ChatMessage {
   commit: string | null;
   seconds: number | null;
   created_at: string;
+  issues: ChatIssue[];
+}
+
+/** A GitHub issue filed from a chat answer (issue-first work, design §20). */
+export interface ChatIssue {
+  id: number;
+  repo: string;
+  number: number;
+  url: string;
+  title: string;
+  task: string | null; // set once the watcher has picked the issue up
+  created_at: string;
+}
+
+/** POST /tasks on a GitHub project files an issue (design §20). */
+export interface FiledIssue {
+  issue: { repo: string; number: number; url: string; title: string };
+  task: TaskSummary | null;
+  note: string;
 }
 
 export interface Chat {

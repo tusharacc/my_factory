@@ -50,8 +50,9 @@ def test_skill_install_and_show(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
 
 def test_submit_starts_the_server_when_needed(
-    home: FactoryPaths, gh_repo: Path, monkeypatch: pytest.MonkeyPatch
+    home: FactoryPaths, local_repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # a project without GitHub: a direct task (GitHub projects file an issue, §20)
     server = FakeServer()
     started: list[int] = []
     monkeypatch.setattr(work, "find_server", lambda paths, port: None)
@@ -61,7 +62,7 @@ def test_submit_starts_the_server_when_needed(
         return server
 
     monkeypatch.setattr(work, "start_server", start)
-    result = runner.invoke(app, ["submit", "Fix add()", "-p", str(gh_repo)])
+    result = runner.invoke(app, ["submit", "Fix add()", "-p", str(local_repo)])
     assert result.exit_code == 0, result.output
     assert started == [4600] and "starting the factory server" in result.output
     db = Database(home.db_file)
@@ -72,7 +73,7 @@ def test_submit_starts_the_server_when_needed(
         assert f"http://127.0.0.1:4600/tasks/{task.id}" in result.output
 
     monkeypatch.setattr(work, "find_server", lambda paths, port: FakeServer("boom"))
-    failed = runner.invoke(app, ["submit", "Another", "-p", str(gh_repo)])
+    failed = runner.invoke(app, ["submit", "Another", "-p", str(local_repo)])
     assert failed.exit_code == 1 and "queued but not started: boom" in failed.output
 
 
