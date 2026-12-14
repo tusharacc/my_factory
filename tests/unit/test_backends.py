@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from factory.backends.base import AgentRequest, ErrorKind, ExecResult, HostExecutor
-from factory.backends.cli import ClaudeBackend, CodexBackend, GeminiBackend
+from factory.backends.cli import ClaudeBackend, CodexBackend, GeminiBackend, LocalBackend
 from factory.backends.fake import FakeBackend
 from factory.backends.registry import ENV_FAKE, BackendRegistry, BackendUnavailable
 from factory.redact import redact
@@ -177,9 +177,72 @@ class TestFakeAndRegistry:
         assert "fake spec output" in fake.invoke(r, HostExecutor()).final_message
 
     def test_unknown_backend(self) -> None:
-        with pytest.raises(BackendUnavailable, match="M6"):
-            BackendRegistry().get("local")
-        assert BackendRegistry().has("claude")
+        with pytest.raises(BackendUnavailable, match="'nope' is not available"):
+            BackendRegistry().get("nope")
+        assert BackendRegistry().has("claude") and BackendRegistry().has("local")
+
+
+class RecordingExecutor:
+    sandboxed = False
+
+    def __init__(self, result: ExecResult, write: str | None = None) -> None:
+        self.result, self.write, self.argv, self.stdin = result, write, [], "unset"
+
+    def agent_path(self, host_path: Path) -> Path:
+        return host_path
+
+    def run(self, argv: list[str], *, stdin: str | None, cwd: Path, timeout_s: int) -> ExecResult:
+        self.argv, self.stdin = argv, stdin
+        prompt = Path(argv[argv.index("--req-file") + 1]).read_text()
+        assert prompt == "do it"  # the prompt is in the file before ca starts
+        if self.write is not None:
+            Path(argv[argv.index("--last-message-file") + 1]).write_text(self.write)
+        return self.result
+
+
+class TestLocal:
+    def test_command_on_the_host(self, tmp_path: Path) -> None:
+        argv = LocalBackend().command(req(tmp_path, model="qwen2.5-coder:14b"))
+        out = tmp_path / "out"
+        assert argv == [
+            "ca",
+            "--pipeline",
+            "--non-interactive",
+            "--req-file",
+            str(out / "ca-prompt.md"),
+            "--last-message-file",
+            str(out / "ca-last-message.txt"),
+            "--model",
+            "qwen2.5-coder:14b",
+        ]
+
+    def test_ollama_host_inside_containers(self, tmp_path: Path) -> None:
+        argv = LocalBackend().command(req(tmp_path, env={"OLLAMA_HOST": "http://h:1"}))
+        assert argv[:3] == ["env", "OLLAMA_HOST=http://h:1", "ca"]
+
+    def test_invoke_reads_the_last_message_file(self, tmp_path: Path) -> None:
+        stale = tmp_path / "out" / "ca-last-message.txt"
+        stale.parent.mkdir()
+        stale.write_text("from an earlier attempt")
+        ex = RecordingExecutor(ExecResult(0, "progress noise", "", 1.0), write='{"summary": "ok"}')
+        resp = LocalBackend().invoke(req(tmp_path), ex)  # type: ignore[arg-type]
+        assert resp.error is ErrorKind.NONE and resp.final_message == '{"summary": "ok"}'
+        assert ex.stdin is None
+        # without the file, stdout is the answer (and a stale file never leaks into it)
+        ex = RecordingExecutor(ExecResult(0, "plain answer", "", 1.0))
+        assert LocalBackend().invoke(req(tmp_path), ex).final_message == "plain answer"  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize(
+        ("result", "kind"),
+        [
+            (ExecResult(2, "", "Ollama is not reachable", 1.0), ErrorKind.CONFIG),
+            (ExecResult(1, "", "boom", 1.0), ErrorKind.OTHER),
+            (ExecResult(127, "", "ca: not found", 0.1), ErrorKind.NOT_INSTALLED),
+            (ExecResult(-9, "", "", 9.0, timed_out=True), ErrorKind.TIMEOUT),
+        ],
+    )
+    def test_classify(self, result: ExecResult, kind: ErrorKind) -> None:
+        assert LocalBackend().classify(result) is kind
 
 
 @pytest.mark.parametrize(

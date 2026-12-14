@@ -145,6 +145,8 @@ work.register_commands(app)
 system.register_commands(app)
 system.register_serve(app)
 system.register_skill(app)
+system.register_service(app)
+system.register_stats(app)
 app.add_typer(req_app, name="requirements")
 
 

@@ -59,7 +59,7 @@ from factory.core.tasks import (
 from factory.git.delivery import GhCli, GitHubClient
 from factory.git.repo import GitError, Workspace, github_slug
 from factory.github.watcher import Watcher
-from factory.metering import used_today
+from factory.metering import history, used_today
 from factory.pipeline.actions import retry_task
 from factory.pipeline.engine import DELIVERY_FILE
 from factory.requirements.docs import analysis_text
@@ -338,6 +338,12 @@ def create_app(
             "running_here": runner.active(),
             "runtime": cfg.runtime.mode,
         }
+
+    @app.get("/api/stats/history")
+    def stats_history(days: int = 30, s: Any = S) -> dict[str, Any]:
+        if not 1 <= days <= 365:
+            raise HTTPException(422, "days must be between 1 and 365")
+        return history(s, days)
 
     # ------------------------------------------------------------ projects
 

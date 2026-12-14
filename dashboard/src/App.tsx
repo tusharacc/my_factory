@@ -6,6 +6,7 @@ import { Floor } from "./pages/Floor";
 import { Projects } from "./pages/Projects";
 import { TaskPage } from "./pages/Task";
 import { RequirementsPage } from "./pages/Requirements";
+import { StatsPage } from "./pages/Stats";
 
 function Rail({ path }: { path: string }) {
   const connected = useConnected();
@@ -21,6 +22,7 @@ function Rail({ path }: { path: string }) {
     { to: "/", label: "Floor", active: path === "/" || path.startsWith("/tasks") },
     { to: "/projects", label: "Projects", active: path.startsWith("/projects") },
     { to: "/requirements", label: "Requirements", active: path.startsWith("/requirements") },
+    { to: "/stats", label: "Stats", active: path.startsWith("/stats") },
   ];
   return (
     <aside className="rail">
@@ -77,6 +79,7 @@ export function App() {
   const req = path.match(/^\/requirements(?:\/([^/]+))?/);
   if (task) page = <TaskPage id={decodeURIComponent(task[1])} />;
   else if (path.startsWith("/projects")) page = <Projects />;
+  else if (path.startsWith("/stats")) page = <StatsPage />;
   else if (req) page = <RequirementsPage project={req[1] ? decodeURIComponent(req[1]) : null} query={query} />;
   else page = <Floor />;
   return (

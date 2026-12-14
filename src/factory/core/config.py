@@ -137,6 +137,14 @@ class RequirementsConfig(_Model):
     path: str = "docs/requirements"
 
 
+class LearningConfig(_Model):
+    """Lessons from past mistakes and per-project memory (design §13)."""
+
+    enabled: bool = True
+    lessons: int = Field(default=5, ge=0, le=20)  # "common mistakes" shown to an agent
+    memory_max_chars: int = Field(default=8000, ge=1000)
+
+
 def _default_backends() -> dict[Backend, BackendConfig]:
     return {
         Backend.CLAUDE: BackendConfig(),
@@ -179,6 +187,7 @@ class FactoryConfig(_Model):
     image: ImageConfig = ImageConfig()
     branch_prefix: str = Field(default="factory/", pattern=r"^[A-Za-z0-9._/-]+/$")
     requirements: RequirementsConfig = RequirementsConfig()
+    learning: LearningConfig = LearningConfig()
 
     @model_validator(mode="after")
     def _check_roles(self) -> FactoryConfig:
@@ -204,6 +213,7 @@ PROJECT_KEYS = frozenset(
         "image",
         "branch_prefix",
         "requirements",
+        "learning",
         "limits",
         "backends",
         "runtime",

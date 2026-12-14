@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 from factory.backends.base import Backend
-from factory.backends.cli import ClaudeBackend, CodexBackend, GeminiBackend
+from factory.backends.cli import ClaudeBackend, CodexBackend, GeminiBackend, LocalBackend
 from factory.backends.fake import FakeBackend
 
 ENV_FAKE = "FACTORY_FAKE_SCRIPT"
@@ -25,6 +25,7 @@ class BackendRegistry:
                 "claude": ClaudeBackend(),
                 "codex": CodexBackend(),
                 "gemini": GeminiBackend(),
+                "local": LocalBackend(),
             }
         )
 
@@ -41,10 +42,7 @@ class BackendRegistry:
         try:
             return self._backends[name]
         except KeyError:
-            raise BackendUnavailable(
-                f"backend {name!r} is not available yet"
-                + (" (the local backend arrives in M6)" if name == "local" else "")
-            ) from None
+            raise BackendUnavailable(f"backend {name!r} is not available") from None
 
     def has(self, name: str) -> bool:
         return name in self._backends

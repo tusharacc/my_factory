@@ -93,6 +93,16 @@ class TestAgents:
             text = load_agent(role, None, tmp_path).render(**_full_context())
             assert "UC-001-AC1: 2+2=4" in text, role
 
+    def test_learning_reaches_the_right_agents(self, tmp_path: Path) -> None:
+        for role in ROLES:
+            text = load_agent(role, None, tmp_path).render(**_full_context())
+            assert ("no test (app.py) → add a test" in text) == (
+                role in ("spec", "implement", "review")
+            ), role
+            assert ("Tests run with pytest" in text) == (
+                role in ("spec", "implement", "review", "foreman")
+            ), role
+
     @pytest.mark.parametrize("role", ROLES)
     def test_every_agent_sees_the_developers_answers(self, role: str, tmp_path: Path) -> None:
         """A stage that asked a question must see the answer when it re-runs."""
@@ -211,7 +221,8 @@ def _full_context() -> dict[str, object]:
         "base": "origin/main",
         "diff": "+x",
         "diff_stat": " app.py | 1 +",
-        "memory": "",
+        "memory": "Tests run with pytest",
+        "lessons": ["no test (app.py) → add a test"],
         "fix_findings": [],
         "verify_failures": [],
         "round": 0,
@@ -248,3 +259,23 @@ def test_error_detail_skips_json_closers() -> None:
     assert error_detail("Traceback\nValueError boom\n") == "ValueError boom"
     assert error_detail("}\n") == ""
     assert error_detail("") == ""
+
+
+def test_local_backend_reaches_ollama_only_inside_containers() -> None:
+    from factory.pipeline.engine import _backend_env
+
+    cfg = FactoryConfig()
+    assert _backend_env(cfg, "local", sandboxed=True) == {
+        "OLLAMA_HOST": "http://host.docker.internal:11434"
+    }
+    assert _backend_env(cfg, "local", sandboxed=False) == {}
+    assert _backend_env(cfg, "claude", sandboxed=True) == {}
+
+
+def test_learning_config_is_a_project_key(tmp_path: Path) -> None:
+    from factory.core.config import load_config
+    from factory.core.paths import FactoryPaths
+
+    (tmp_path / ".factory.yaml").write_text("learning: {lessons: 2, memory_max_chars: 2000}\n")
+    cfg = load_config(FactoryPaths(tmp_path / "home"), tmp_path)
+    assert cfg.learning.lessons == 2 and cfg.learning.memory_max_chars == 2000

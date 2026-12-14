@@ -38,6 +38,8 @@ A local, multi-LLM software factory: tasks for any repo run through role-based a
 - Restricted network: `containers/network.py`; tested with the fake docker binary; live checks use the toolchain image (no curl: use node).
 - Server tests: `tests/integration/test_server.py` (TestClient + `TaskRunner` with a fake-backend engine factory; `runner.wait_idle()`). Dashboard: `cd dashboard && npm run build` (type-checks). Screenshots without the Chrome extension: headless Chrome via DevTools (`--virtual-time-budget` hangs on the open SSE stream).
 - Task actions shared by CLI and server live in `pipeline/actions.py` / `core/tasks.py`, not in the CLI.
+- Learning (M6): template key `lessons` = learned mistakes; `feedback` is reserved for the developer's approval comments to the Analyst. Learning never fails a task. Scenarios: `tests/integration/test_learning.py`.
+- `factory service` (launchd) tests replace `subprocess.run` and `launch_agents_dir`; never load a real launchd job from tests.
 
 ## Quirks
 - macOS sets the hidden flag on `.venv/**/*.pth` (re-applied by `uv run <entrypoint>` and other uv runs); Python 3.12.7 then skips them. pytest uses `pythonpath = ["src"]`; `start.sh` runs `chflags nohidden`; the flag gets re-applied unpredictably, so always run the CLI as `bin/factory` (sets PYTHONPATH=src).
