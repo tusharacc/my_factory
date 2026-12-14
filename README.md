@@ -49,7 +49,7 @@ factory doctor --deep   # Docker, toolchain image, and a one-word prompt to each
 | `factory retry <task> [--from STAGE]` | Resume a failed/cancelled task, or re-run from a stage (history is never rewritten) |
 | `factory cancel <task>` | Stop at the next checkpoint |
 | `factory logs <task> [--stage S]` | Agent logs (secrets redacted) |
-| `factory add [PATH]` / `remove` / `projects` | Register, unregister, list projects |
+| `factory add [PATH]` / `remove PROJECT [--purge]` / `projects` | Register, unregister, list projects. A project with task history is only unwatched by `remove`; `--purge` (the dashboard's Remove) also deletes its history and the factory's files for it, never the repository |
 | `factory approve <task>` / `revise <task> "<comments>"` | Approve the requirements, or send them back to the Analyst |
 | `factory analyze [PROJECT] [--focus AREA]` | Reverse-engineer a project's requirements, compare them with its existing documentation and list the gaps; delivered as a PR after your approval. `--focus` covers one area of a large app |
 | `factory requirements check\|render [DIR]` | Validate `use-cases.yaml`, or regenerate the Markdown/diagrams after editing it by hand |

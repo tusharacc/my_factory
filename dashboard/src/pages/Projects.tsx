@@ -113,11 +113,26 @@ function ProjectRow({ p, tasks, reload, label, exts }: {
           </button>
         )}
         {confirming ? (
-          <span className="confirm">
-            Stop tracking {p.name}? Its repository is not touched.
-            <button className="button is-fault" disabled={busy}
-              onClick={() => act(async () => { await api.del(`/projects/${p.id}`); reload(); })}>
-              Remove
+          <span className="confirm" role="alertdialog" aria-label={`Remove ${p.name}`}>
+            {active.length > 0 ? (
+              <>
+                {p.name} has {active.length} task{active.length > 1 ? "s" : ""} in progress: cancel{" "}
+                {active.length > 1 ? "them" : "it"} first.
+              </>
+            ) : tasks.length > 0 ? (
+              <>
+                Remove {p.name} and its history ({tasks.length} task{tasks.length > 1 ? "s" : ""},
+                conversations, logs)? Its repository, branches and pull requests are not touched.
+              </>
+            ) : (
+              <>Stop tracking {p.name}? Its repository is not touched.</>
+            )}
+            <button className="button is-fault" disabled={busy || active.length > 0}
+              onClick={() => act(async () => {
+                await api.del(`/projects/${p.id}${tasks.length > 0 ? "?purge=true" : ""}`);
+                reload();
+              })}>
+              {busy ? "Removing…" : "Remove"}
             </button>
             <button className="button is-quiet" onClick={() => setConfirming(false)}>Keep</button>
           </span>

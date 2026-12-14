@@ -170,6 +170,49 @@ def test_projects_crud(h: Harness, gh_repo: Path, tmp_path: Path) -> None:
     assert h.client.delete(f"/api/projects/{p['id']}").json()["kept"] is False
 
 
+class _RecordingDocker(Docker):
+    def __init__(self) -> None:
+        super().__init__("docker")
+        self.removed: list[str] = []
+
+    def running(self) -> bool:
+        return True
+
+    def remove(self, name: str) -> None:
+        self.removed.append(name)
+
+
+def test_remove_project_with_history(h: Harness, local_repo: Path, home: FactoryPaths) -> None:
+    docker = _RecordingDocker()
+    h.app = h.make_app(docker=docker)
+    h.client = TestClient(h.app, headers={"X-Factory-Token": h.token})
+    p = h.post("/api/projects", {"path": str(local_repo)}, code=201)
+    t = h.post("/api/tasks", {"project": p["id"], "text": "Fix it", "start": False}, code=201)
+    c = h.post(f"/api/projects/{p['id']}/chats", {}, code=201)
+    for d in (home.tasks / t["id"], home.workspaces / t["id"], home.home / "chat" / p["id"]):
+        d.mkdir(parents=True, exist_ok=True)
+
+    # without purge, history keeps the project (only unwatched)
+    kept = h.client.delete(f"/api/projects/{p['id']}").json()
+    assert kept == {"id": p["id"], "kept": True, "removed_tasks": 0}
+    # a task in progress blocks removal: cancel it first
+    r = h.client.delete(f"/api/projects/{p['id']}", params={"purge": True})
+    assert r.status_code == 409 and t["id"] in r.text and "cancel" in r.text
+    h.post(f"/api/tasks/{t['id']}/cancel")
+
+    gone = h.client.delete(f"/api/projects/{p['id']}", params={"purge": True}).json()
+
+    assert gone == {"id": p["id"], "kept": False, "removed_tasks": 1}
+    assert h.client.get(f"/api/projects/{p['id']}").status_code == 404
+    assert h.client.get(f"/api/tasks/{t['id']}").status_code == 404
+    assert h.client.get(f"/api/chats/{c['id']}").status_code == 404
+    assert not (home.tasks / t["id"]).exists() and not (home.workspaces / t["id"]).exists()
+    assert not (home.home / "chat" / p["id"]).exists()
+    assert f"factory-{t['id']}" in docker.removed and f"factory-chat-{p['id']}" in docker.removed
+    assert local_repo.is_dir() and (local_repo / ".git").is_dir()  # the repo is never touched
+    assert h.client.delete(f"/api/projects/{p['id']}").status_code == 404
+
+
 def test_task_runs_in_background_to_done(h: Harness, gh_repo: Path) -> None:
     p = h.post("/api/projects", {"path": str(gh_repo)}, code=201)
     assert h.client.post("/api/tasks", json={"project": p["id"], "text": " "}).status_code == 422
