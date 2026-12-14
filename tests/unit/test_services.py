@@ -26,9 +26,9 @@ from factory.core.tasks import (
     title_from,
 )
 from factory.git.delivery import DeliveryError, deliver
-from factory.git.repo import GitError, Workspace, github_slug, toplevel
+from factory.git.repo import GitError, Workspace, default_branch, github_slug, toplevel
 from factory.metering import candidates, near_cap, over_cap, used_today
-from tests.conftest import FakeGitHub
+from tests.conftest import FakeGitHub, sh
 
 
 @pytest.fixture
@@ -193,6 +193,21 @@ class TestGitHelpers:
     )
     def test_github_slug(self, url: str | None, slug: str | None) -> None:
         assert github_slug(url) == slug
+
+    def test_default_branch_is_the_main_line_not_the_checked_out_branch(
+        self, gh_repo: Path
+    ) -> None:
+        # pushed without cloning: no origin/HEAD, and a feature branch is checked out
+        sh("git", "checkout", "--quiet", "-b", "feature/investing-tab", cwd=gh_repo)
+        assert default_branch(gh_repo) == "main"
+        sh("git", "remote", "set-head", "origin", "main", cwd=gh_repo)
+        assert default_branch(gh_repo) == "main"
+
+    def test_default_branch_without_a_remote(self, local_repo: Path) -> None:
+        sh("git", "checkout", "--quiet", "-b", "feature/x", cwd=local_repo)
+        assert default_branch(local_repo) == "main"  # a local main still wins
+        sh("git", "branch", "-m", "main", "trunk", cwd=local_repo)
+        assert default_branch(local_repo) == "feature/x"  # no main line to find
 
     def test_toplevel_error(self, tmp_path: Path) -> None:
         with pytest.raises(GitError):
