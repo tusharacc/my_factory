@@ -141,7 +141,10 @@ def _after_run(paths: FactoryPaths, db: Database, task_id: str, status: TaskStat
     with db.session() as s:
         task = get_task(s, task_id)
         if status == TaskStatus.DONE:
-            console.print(f"[green]✔ {task.id} done[/green] → {task.pr_url}")
+            if task.pr_url:
+                console.print(f"[green]✔ {task.id} done[/green] → {task.pr_url}")
+            else:
+                console.print(f"[green]✔ {task.id} done[/green]: no code changes were needed")
             note = paths.tasks / task.id / DELIVERY_FILE
             if task.pr_url and not task.pr_url.startswith("http") and note.exists():
                 console.print(f"  description (incl. factory report): {note}")
@@ -489,7 +492,10 @@ def register_commands(app: typer.Typer) -> None:
                     f"  project: {task.project.name}   status: {_style(task.status)}"
                     f"   size: {task.size or '—'}"
                 )
-                console.print(f"  branch: {task.branch or '—'}   result: {task.pr_url or '—'}")
+                result = task.pr_url or (
+                    "no changes needed" if task.status == TaskStatus.DONE else "—"
+                )
+                console.print(f"  branch: {task.branch or '—'}   result: {result}")
                 if task.route:
                     steps = task.route if task.size == "analysis" else ["triage", *task.route]
                     console.print(f"  route: {' → '.join(steps)}")

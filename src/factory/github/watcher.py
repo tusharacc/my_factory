@@ -74,6 +74,7 @@ def _image_suffix(data: bytes) -> str | None:
 
 
 SIZE_LABEL = "size:"
+SUMMARY_MAX = 6000  # a no-change task's findings in its issue comment
 
 
 def size_label(size: TaskSize | str) -> str:
@@ -332,6 +333,16 @@ class Watcher:
                 "Reply `/approve` to continue, or `/changes <what should change>`."
             )
         if type_ == "task.done":
+            if p.get("kind") == "none":
+                summary = str(p.get("summary") or "").strip()
+                if len(summary) > SUMMARY_MAX:
+                    summary = summary[: SUMMARY_MAX - 1].rsplit("\n", 1)[0] + "\n…"
+                return (
+                    f"✅ **{task_id}** finished without code changes: nothing needed changing, "
+                    "so there is no pull request. What the agents found:\n\n"
+                    f"{summary}\n\nClose this issue if that settles it, or reply and retry "
+                    "with more detail."
+                )
             if p.get("kind") == "pr":
                 return f"✅ Done: draft pull request {p.get('url')}"
             return f"✅ Done: {p.get('url')}"

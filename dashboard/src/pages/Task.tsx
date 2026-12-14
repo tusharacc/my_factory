@@ -72,7 +72,8 @@ function eventText(e: FactoryEvent): string | null {
     case "task.delivering":
       return "Delivering";
     case "task.done":
-      return `Delivered${p.pr_url ? `: ${p.pr_url}` : ""}`;
+      if (p.kind === "none") return "Done: no code changes were needed";
+      return `Delivered${p.url ? `: ${p.url}` : ""}`;
     case "task.failed":
       return `Failed: ${p.error ?? ""}`;
     case "task.cancelled":
@@ -488,8 +489,8 @@ function Delivery({ task }: { task: TaskDetail }) {
   }, [task.id, task.updated_at]);
   if (!text) return null;
   return (
-    <details className="brief">
-      <summary>{task.pr_url?.startsWith("http") ? "Pull request description" : "Change description (for the merge or a PR)"}</summary>
+    <details className="brief" open={!task.pr_url}>
+      <summary>{task.pr_url?.startsWith("http") ? "Pull request description" : task.pr_url ? "Change description (for the merge or a PR)" : "What the agents found"}</summary>
       <pre className="code delivery-text">{text}</pre>
     </details>
   );
@@ -552,6 +553,9 @@ export function TaskPage({ id }: { id: string }) {
             task.pr_url.startsWith("http")
               ? <a href={task.pr_url} target="_blank" rel="noreferrer">Open pull request</a>
               : <span className="muted">Delivered to a local branch</span>
+          )}
+          {task.status === "done" && !task.pr_url && (
+            <span className="muted">No code changes were needed: the findings are below</span>
           )}
           {task.branch && <code className="branch">{task.branch}</code>}
         </p>
