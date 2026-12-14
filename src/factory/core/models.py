@@ -124,7 +124,9 @@ class Invocation(Base):
     __table_args__ = (Index("ix_invocations_backend_day", "backend", "day"),)
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    stage_run_id: Mapped[int] = mapped_column(ForeignKey("stage_runs.id"), index=True)
+    # NULL for calls outside the task pipeline (chat, extensions): ``purpose`` names them
+    stage_run_id: Mapped[int | None] = mapped_column(ForeignKey("stage_runs.id"), index=True)
+    purpose: Mapped[str | None] = mapped_column(String(32))
     backend: Mapped[str]
     model: Mapped[str | None]
     exit_code: Mapped[int | None]
@@ -132,7 +134,7 @@ class Invocation(Base):
     fallback: Mapped[bool] = mapped_column(default=False)
     day: Mapped[date] = mapped_column(default=lambda: utcnow().date())
 
-    stage_run: Mapped[StageRun] = relationship(back_populates="invocations")
+    stage_run: Mapped[StageRun | None] = relationship(back_populates="invocations")
 
 
 class Question(Base):
@@ -176,3 +178,35 @@ class GitHubLink(Base):
     closed_at: Mapped[datetime | None]
 
     task: Mapped[Task] = relationship(back_populates="github_link")
+
+
+class Chat(Base):
+    """A conversation about one project (design §19.2)."""
+
+    __tablename__ = "chats"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    title: Mapped[str]
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
+
+    messages: Mapped[list[ChatMessage]] = relationship(
+        back_populates="chat", order_by="ChatMessage.id", cascade="all, delete-orphan"
+    )
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    chat_id: Mapped[str] = mapped_column(ForeignKey("chats.id"), index=True)
+    role: Mapped[str] = mapped_column(String(16))  # user | assistant | error
+    text: Mapped[str]
+    backend: Mapped[str | None]
+    model: Mapped[str | None]
+    commit: Mapped[str | None] = mapped_column(String(40))  # what the answer was read from
+    seconds: Mapped[float | None]
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+    chat: Mapped[Chat] = relationship(back_populates="messages")

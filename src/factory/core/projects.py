@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from factory.core.ids import slugify
-from factory.core.models import Project
+from factory.core.models import Chat, Project
 from factory.git.repo import GitError, default_branch, git, github_slug, remote_url, toplevel
 
 _STACK_MARKERS = {
@@ -125,6 +125,9 @@ def unregister(session: Session, ref: str) -> Project:
         # Keep history: stop watching instead of deleting.
         project.watched = False
     else:
+        for chat in session.scalars(select(Chat).where(Chat.project_id == project.id)):
+            session.delete(chat)
+        session.flush()
         session.delete(project)
     return project
 

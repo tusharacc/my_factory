@@ -113,6 +113,18 @@ def history(session: Session, days: int = 30, *, today: date | None = None) -> d
         took = _seconds(run.started_at, run.ended_at)
         if took is not None and run.status == StageStatus.SUCCEEDED:
             durations.setdefault(fam, []).append(took)
+    # calls outside the pipeline (chat, extensions) count as one run each, by purpose
+    for inv in session.scalars(
+        select(Invocation).where(Invocation.day >= since, Invocation.purpose.is_not(None))
+    ):
+        fam = str(inv.purpose)
+        st = stages.setdefault(fam, {"stage": fam, "runs": 0, "succeeded": 0, "failed": 0})
+        st["runs"] += 1
+        ok = inv.exit_code == 0
+        st["succeeded"] += 1 if ok else 0
+        st["failed"] += 0 if ok else 1
+        if ok and inv.seconds is not None:
+            durations.setdefault(fam, []).append(inv.seconds)
     for fam, st in stages.items():
         d = durations.get(fam, [])
         st["avg_seconds"] = round(sum(d) / len(d), 1) if d else None

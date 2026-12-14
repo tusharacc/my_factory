@@ -213,6 +213,25 @@ As a developer, I want a local web UI to see and steer all factory work.
 - AC-15.2 CLI commands talk to the server; if it isn't running, `factory run` starts it.
 - AC-15.3 On restart, interrupted tasks resume from their last completed stage.
 
+### 4.10 Understanding a project (M7, added 2026-12-14)
+
+**US-16 — Chat with a project.** As a developer, I want to ask questions about a project in a chat, so that I can understand it without opening a terminal in its folder.
+- AC-16.1 Every project has a **Chat** tab in the dashboard; `factory chat <project> ["question"]` asks one question, or starts an interactive session when no question is given.
+- AC-16.2 Answers are **read-only**: the agent reads the code of the project's default branch but can't change files, run the project or open PRs. Changing code still goes through a task.
+- AC-16.3 Conversations are multi-turn and kept: earlier turns are part of the next prompt (capped). I can list, reopen, rename and delete conversations, and start a new one.
+- AC-16.4 Answers cite their sources as `path:line`, and the agent also sees the project memory and the requirements documents on the default branch.
+- AC-16.5 The dashboard shows that an answer is being written and which backend is writing it. Chat calls count towards daily caps, fall back like any role, and appear in stats as `chat`.
+- AC-16.6 Chat runs where tasks run (container by default) and never receives the GitHub token.
+
+**US-17 — Architecture views with Archify, as a removable extension.** As a developer, I want an interactive architecture map and code analysis for every project, including my_factory, so that I can understand a codebase quickly, and remove the feature cleanly if I don't like it.
+- AC-17.1 Archify is an **extension**, off by default: `factory ext install archify` turns it on, `factory ext remove archify` deletes its files, outputs and image and turns it off. Nothing in the core or the dashboard names Archify. Deleting its folder plus one registry line removes the code.
+- AC-17.2 With it on, every project (current and future) has an **Architecture** tab offering:
+  - **Code analysis**: Archify's deterministic, LLM-free analysis (module map, coupling, cycles, hotspots);
+  - **Architecture diagram**: an LLM agent following Archify's skill writes a source-backed interactive diagram.
+- AC-17.3 Generation runs **on demand only** (a button, or `factory archify <project> [--diagram]`); results are kept per commit in `~/.factory/archify/<project>/` (the newest 5), never in the project's repo.
+- AC-17.4 Archify is pinned to a release and checksum, and runs only inside a container, never on the host. Its pages are shown sandboxed (they can't call the factory API). Its update checks are off.
+- AC-17.5 my_factory is registered as a project, so it gets the same Chat and Architecture tabs.
+
 ---
 
 ## 5. Non-functional requirements

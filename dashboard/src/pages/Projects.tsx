@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, FINISHED, type ImageStatus, type Project, type TaskSummary, type WatcherStatus } from "../api";
+import { api, FINISHED, type ExtensionInfo, type ImageStatus, type Project, type TaskSummary, type WatcherStatus } from "../api";
 import { useLive } from "../live";
 import { Link } from "../router";
 import { AnalyzeForm } from "../components/AnalyzeForm";
@@ -49,7 +49,9 @@ function WatchIssues({ p, label, reload }: { p: Project; label: string; reload: 
   );
 }
 
-function ProjectRow({ p, tasks, reload, label }: { p: Project; tasks: TaskSummary[]; reload: () => void; label: string }) {
+function ProjectRow({ p, tasks, reload, label, exts }: {
+  p: Project; tasks: TaskSummary[]; reload: () => void; label: string; exts: ExtensionInfo[];
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [confirming, setConfirming] = useState(false);
@@ -71,7 +73,7 @@ function ProjectRow({ p, tasks, reload, label }: { p: Project; tasks: TaskSummar
   return (
     <li className="project">
       <div className="project-main">
-        <h2 className="project-name">{p.name}</h2>
+        <h2 className="project-name"><Link to={`/projects/${p.id}`}>{p.name}</Link></h2>
         <code className="project-path">{p.path}</code>
         <p className="project-facts">
           {p.stack.length > 0 && <span>{p.stack.join(", ")}</span>}
@@ -95,6 +97,12 @@ function ProjectRow({ p, tasks, reload, label }: { p: Project; tasks: TaskSummar
         </ul>
       </div>
       <div className="project-actions">
+        <Link className="button is-primary" to={`/projects/${p.id}?tab=chat`}>Ask about the code</Link>
+        {exts.map((e) => (
+          <Link key={e.name} className="button" to={`/projects/${p.id}?tab=ext-${e.name}`} title={e.description}>
+            {e.title}
+          </Link>
+        ))}
         <Link className="button" to={`/requirements/${p.id}`}>Requirements</Link>
         {analyzing ? (
           <AnalyzeForm project={p.id} label="Start analysis" onCancel={() => setAnalyzing(false)} />
@@ -142,6 +150,7 @@ export function Projects() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [watcher, setWatcher] = useState<WatcherStatus | null>(null);
+  const [exts, setExts] = useState<ExtensionInfo[]>([]);
 
   const load = useCallback(() => {
     Promise.all([
@@ -157,6 +166,9 @@ export function Projects() {
       .catch((e: Error) => setError(e.message));
   }, []);
   useEffect(load, [load]);
+  useEffect(() => {
+    api.get<ExtensionInfo[]>("/extensions").then((x) => setExts(x.filter((e) => e.enabled))).catch(() => {});
+  }, []);
   useLive(load, (e) => e.type.startsWith("task."));
 
   const add = async (e: FormEvent) => {
@@ -195,7 +207,7 @@ export function Projects() {
       <ul className="project-list">
         {projects?.map((p) => (
           <ProjectRow key={p.id} p={p} tasks={tasks.filter((t) => t.project_id === p.id)} reload={load}
-            label={watcher?.label ?? "factory"} />
+            label={watcher?.label ?? "factory"} exts={exts} />
         ))}
       </ul>
     </div>

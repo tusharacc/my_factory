@@ -12,6 +12,7 @@ import json
 import secrets
 import threading
 from collections.abc import AsyncIterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from importlib.resources import files
 from pathlib import Path
@@ -31,6 +32,17 @@ from sqlalchemy import select
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 
+from factory import extensions as exts
+from factory.chat.service import (
+    ChatError,
+    ChatService,
+    chat_view,
+    create_chat,
+    delete_chat,
+    get_chat,
+    list_chats,
+    rename_chat,
+)
 from factory.containers.docker import Docker, DockerError
 from factory.containers.images import ImageBuilder, ImageError
 from factory.core.config import ConfigError, FactoryConfig, TaskSize, load_config
@@ -56,6 +68,8 @@ from factory.core.tasks import (
     pending_questions,
     request_changes,
 )
+from factory.extensions import signing
+from factory.extensions.jobs import ExtJobs
 from factory.git.delivery import GhCli, GitHubClient
 from factory.git.repo import GitError, Workspace, github_slug
 from factory.github.watcher import Watcher
@@ -67,6 +81,18 @@ from factory.server import reqservice as rs
 from factory.server.runner import TaskRunner
 
 TOKEN_FILE = "server.token"
+# Extension output is third-party HTML (ADR-19): an opaque origin that can't call the API.
+SANDBOX_HEADERS = {
+    "Content-Security-Policy": (
+        "sandbox allow-scripts allow-downloads allow-popups allow-modals; "
+        "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; "
+        "connect-src 'none'; form-action 'none'; frame-ancestors 'self'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Access-Control-Allow-Origin": "*",  # module scripts from the opaque origin
+    "Cache-Control": "private, max-age=300",
+}
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "testserver"}
 PAUSED = {TaskStatus.AWAITING_APPROVAL, TaskStatus.NEEDS_INPUT}
 
@@ -119,6 +145,22 @@ class RetryBody(BaseModel):
 
 class WatchBody(BaseModel):
     on: bool
+
+
+class NewChat(BaseModel):
+    title: str | None = None
+
+
+class ChatTitle(BaseModel):
+    title: str
+
+
+class ChatQuestion(BaseModel):
+    text: str
+
+
+class ExtActionBody(BaseModel):
+    options: dict[str, str] = {}
 
 
 # ------------------------------------------------------------------ views
@@ -251,6 +293,7 @@ def create_app(
     poll_s: float = 0.7,
     docker: Docker | None = None,
     watcher: Watcher | None = None,
+    chats: ChatService | None = None,
 ) -> FastAPI:
     """``watcher``: poll GitHub issues in a background thread while the server runs (M5)."""
     paths.ensure()
@@ -261,6 +304,13 @@ def create_app(
     gh = github or GhCli()
     docker = docker or Docker()
     token = ensure_token(paths)
+    chats = chats or ChatService(db, paths)
+    chat_pool = ThreadPoolExecutor(
+        max_workers=cfg.limits.max_concurrent_chats, thread_name_prefix="chat"
+    )
+    answering: set[str] = set()  # conversations waiting for an answer
+    answering_lock = threading.Lock()
+    ext_jobs = ExtJobs(db, paths)
 
     stop_watching = threading.Event()
 
@@ -277,6 +327,9 @@ def create_app(
         yield
         stop_watching.set()
         runner.shutdown()
+        chat_pool.shutdown(wait=False, cancel_futures=True)
+        chats.shutdown()
+        ext_jobs.shutdown()
 
     app = FastAPI(
         title="My Factory",
@@ -286,6 +339,8 @@ def create_app(
     )
     app.add_middleware(_Guard, token=token)
     app.state.runner = runner
+    app.state.chat_pool = chat_pool
+    app.state.ext_jobs = ext_jobs
 
     def session() -> Any:
         with db.session() as s:
@@ -700,6 +755,155 @@ def create_app(
         except GitError as exc:
             raise HTTPException(500, f"git: {exc}") from exc
 
+    # ----------------------------------------------------------------- chat
+
+    def _chat(s: Any, ref: str) -> Any:
+        try:
+            return get_chat(s, ref)
+        except ChatError as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+    def _chat_view(c: Any, *, with_messages: bool = False) -> dict[str, Any]:
+        out = chat_view(c, with_messages=with_messages)
+        out["pending"] = c.id in answering
+        return out
+
+    @app.get("/api/projects/{ref}/chats")
+    def project_chats(ref: str, s: Any = S) -> list[dict[str, Any]]:
+        return [_chat_view(c) for c in list_chats(s, _project(s, ref).id)]
+
+    @app.post("/api/projects/{ref}/chats", status_code=201)
+    def new_chat(ref: str, body: NewChat | None = None, s: Any = S) -> dict[str, Any]:
+        chat = create_chat(s, _project(s, ref), (body.title if body else None) or None)
+        return _chat_view(chat, with_messages=True)
+
+    @app.get("/api/chats/{ref}")
+    def one_chat(ref: str, s: Any = S) -> dict[str, Any]:
+        return _chat_view(_chat(s, ref), with_messages=True)
+
+    @app.patch("/api/chats/{ref}")
+    def rename(ref: str, body: ChatTitle, s: Any = S) -> dict[str, Any]:
+        _chat(s, ref)
+        try:
+            return _chat_view(rename_chat(s, ref, body.title))
+        except ChatError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.delete("/api/chats/{ref}")
+    def remove_chat(ref: str, s: Any = S) -> dict[str, Any]:
+        _chat(s, ref)
+        if ref in answering:
+            raise HTTPException(409, "an answer is still being written; delete it afterwards")
+        delete_chat(s, ref)
+        return {"deleted": ref}
+
+    @app.post("/api/chats/{ref}/messages", status_code=202)
+    def ask(ref: str, body: ChatQuestion, s: Any = S) -> dict[str, Any]:
+        _chat(s, ref)
+        if not body.text.strip():
+            raise HTTPException(422, "the question is empty")
+        with answering_lock:
+            if ref in answering:
+                raise HTTPException(409, "this conversation is still waiting for an answer")
+            answering.add(ref)
+
+        def work() -> None:
+            try:
+                chats.ask(ref, body.text)
+            except ChatError:
+                pass  # e.g. busy from a CLI session: nothing was stored
+            except Exception as exc:  # never leave a question without a reply
+                chats.fail(ref, f"The chat crashed: {exc}")
+            finally:
+                with answering_lock:
+                    answering.discard(ref)
+
+        chat_pool.submit(work)
+        return {"accepted": True, "chat_id": ref}
+
+    # ----------------------------------------------------------- extensions
+
+    def _ext(name: str) -> tuple[exts.Extension, exts.ExtContext]:
+        """An enabled extension (config is read per request: `factory ext install` works
+        while the server runs)."""
+        try:
+            current = load_config(paths)
+            if not exts.is_enabled(current, name):
+                raise HTTPException(404, f"the {name} extension is off")
+            ext = exts.load(name)
+            return ext, exts.context_for(ext, paths, db, current)
+        except (ConfigError, exts.ExtensionError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    def _x_url(name: str, project_id: str, rel: str | None) -> str | None:
+        """A signed, sandboxed link to ``rel`` (``<commit>/<run>/<file…>``), ADR-19."""
+        if not rel:
+            return None
+        parts = rel.split("/")
+        if len(parts) < 3:
+            return None
+        sig = signing.sign(paths, f"{name}/{project_id}/{parts[0]}/{parts[1]}")
+        return f"/x/{name}/{sig}/{project_id}/{rel}"
+
+    @app.get("/api/extensions")
+    def extensions_list() -> list[dict[str, Any]]:
+        current = load_config(paths)
+        out = []
+        for name in exts.REGISTRY:
+            ext = exts.load(name)
+            out.append(
+                {
+                    "name": name,
+                    "title": ext.title,
+                    "description": ext.description,
+                    "enabled": exts.is_enabled(current, name),
+                }
+            )
+        return out
+
+    @app.get("/api/ext/{name}/projects/{ref}")
+    def extension_view(name: str, ref: str, s: Any = S) -> dict[str, Any]:
+        ext, ctx = _ext(name)
+        info = exts.ProjectInfo.of(_project(s, ref))
+        view = ext.view(ctx, info).model_dump()
+        for run in view["runs"]:
+            run["url"] = _x_url(name, info.id, run.get("path"))
+            run["log_url"] = _x_url(name, info.id, run.get("log"))
+        view["running"] = ext_jobs.running(name, info.id)
+        return view
+
+    @app.post("/api/ext/{name}/projects/{ref}/actions/{action}", status_code=202)
+    def extension_action(
+        name: str, ref: str, action: str, body: ExtActionBody | None = None, s: Any = S
+    ) -> dict[str, Any]:
+        ext, ctx = _ext(name)
+        info = exts.ProjectInfo.of(_project(s, ref))
+        view = ext.view(ctx, info)
+        if not view.ready:
+            raise HTTPException(409, view.message)
+        if action not in {a.id for a in view.actions}:
+            raise HTTPException(404, f"unknown action {action!r}")
+        try:
+            ext_jobs.submit(name, info.id, action, body.options if body else {})
+        except exts.ExtensionError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"accepted": True, "action": action}
+
+    @app.get("/x/{name}/{sig}/{project_id}/{rel:path}", include_in_schema=False)
+    def extension_file(name: str, sig: str, project_id: str, rel: str) -> Response:
+        parts = rel.split("/")
+        if len(parts) < 3 or not signing.verify(
+            paths, f"{name}/{project_id}/{parts[0]}/{parts[1]}", sig
+        ):
+            return PlainTextResponse("link expired or invalid: reopen it from the dashboard", 403)
+        ext, ctx = _ext(name)
+        root = ext.output_dir(ctx, project_id).resolve()
+        file = (root / rel).resolve()
+        if not file.is_relative_to(root) or not file.is_file() or file.name == "run.json":
+            return PlainTextResponse("not found", 404)
+        media = "text/plain; charset=utf-8" if file.suffix in (".log", ".txt") else None
+        return FileResponse(file, media_type=media, headers=SANDBOX_HEADERS)
+
     # ------------------------------------------------------------ dashboard
 
     static = static_dir()
@@ -708,8 +912,8 @@ def create_app(
 
     @app.get("/{path:path}", include_in_schema=False)
     def spa(path: str) -> Response:
-        if path.startswith("api/"):
-            raise HTTPException(404, "unknown API route")
+        if path.startswith(("api/", "x/")):
+            raise HTTPException(404, "not found")
         if path:
             file = (static / path).resolve()
             if file.is_file() and file.is_relative_to(static.resolve()):
@@ -724,6 +928,13 @@ def create_app(
             )
         html = index.read_text(encoding="utf-8")
         inject = f"<script>window.__FACTORY__={json.dumps({'token': token})}</script>"
-        return HTMLResponse(html.replace("</head>", inject + "</head>", 1))
+        # the page holds the API token: never inside a frame (extension pages are framed)
+        return HTMLResponse(
+            html.replace("</head>", inject + "</head>", 1),
+            headers={
+                "Content-Security-Policy": "frame-ancestors 'none'",
+                "X-Frame-Options": "DENY",
+            },
+        )
 
     return app

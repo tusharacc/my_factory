@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 
 from factory.core.db import Database, current_revision, head_revision
 from factory.core.models import (
+    Chat,
     Event,
     GitHubLink,
     Invocation,
@@ -27,6 +28,8 @@ EXPECTED_TABLES = {
     "questions",
     "events",
     "github_links",
+    "chats",
+    "chat_messages",
 }
 
 
@@ -46,12 +49,12 @@ def add_task(db: Database, task_id: str = "t-20261212-0001") -> None:
 def test_migration_creates_schema(db: Database) -> None:
     tables = set(inspect(db.engine).get_table_names())
     assert tables >= EXPECTED_TABLES
-    assert current_revision(db.engine) == head_revision(db.engine) == "0003"
+    assert current_revision(db.engine) == head_revision(db.engine) == "0004"
 
 
 def test_migrate_is_idempotent(db: Database) -> None:
     db.migrate()
-    assert current_revision(db.engine) == "0003"
+    assert current_revision(db.engine) == "0004"
 
 
 def test_wal_and_foreign_keys_enabled(db: Database) -> None:
@@ -129,3 +132,45 @@ def test_upgrade_from_0002_keeps_links(tmp_path: Path) -> None:
     assert {"last_event_id", "closed_at"} <= cols
     with db.engine.connect() as conn:
         assert conn.execute(text("SELECT name FROM projects")).scalar() == "demo"
+
+
+def test_upgrade_from_0003_keeps_invocations(tmp_path: Path) -> None:
+    """M6 databases gain chats and pipeline-free invocations without losing usage."""
+    from factory.core.db import upgrade
+
+    db = Database(tmp_path / "old.db")
+    upgrade(db.engine, "0003")
+    with db.engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO projects (id, name, path, watched, stack, created_at) "
+                "VALUES ('p1', 'demo', '/tmp/demo', 0, '{}', '2026-12-12 00:00:00')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO tasks (id, project_id, title, body, source, status, route, "
+                "created_at, updated_at) VALUES ('t1', 'p1', 'x', 'x', 'cli', 'done', '[]', "
+                "'2026-12-12 00:00:00', '2026-12-12 00:00:00')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO stage_runs (id, task_id, stage, attempt, status, started_at) "
+                "VALUES (1, 't1', 'spec', 1, 'succeeded', '2026-12-12 00:00:00')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO invocations (stage_run_id, backend, fallback, day) "
+                "VALUES (1, 'claude', 0, '2026-12-12')"
+            )
+        )
+    db.migrate()
+    with db.session() as s:
+        s.add(Invocation(backend="codex", purpose="chat"))
+        s.add(Chat(id="c-1", project_id="p1", title="hello"))
+    with db.session() as s:
+        invs = s.scalars(select(Invocation).order_by(Invocation.id)).all()
+        assert [(i.stage_run_id, i.purpose) for i in invs] == [(1, None), (None, "chat")]
+        assert s.get(Chat, "c-1") is not None

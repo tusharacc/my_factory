@@ -133,6 +133,19 @@ class Docker:
         )
         return res.out.strip() if res.code == 0 else None
 
+    def container_label(self, name: str, key: str) -> str | None:
+        """A label of an existing container ('' when unset), or None if it doesn't exist."""
+        res = self.run(
+            "container",
+            "inspect",
+            "-f",
+            f'{{{{index .Config.Labels "{key}"}}}}',
+            name,
+            check=False,
+            timeout=30,
+        )
+        return res.out.strip() if res.code == 0 else None
+
     def create(self, args: list[str]) -> str:
         return self.run("create", *args).out.strip()
 

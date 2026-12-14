@@ -36,6 +36,9 @@ factory doctor --deep   # Docker, toolchain image, and a one-word prompt to each
 | `factory serve [--port N] [--open] [--no-watch]` | API + live dashboard on http://127.0.0.1:4600 (start tasks, answer, approve, retry, edit requirement diagrams). `./start.sh --serve` builds it first |
 | `factory service install\|uninstall\|status [--port N]` | Keep the server running in the background (launchd: starts at login, restarts after a crash; logs in `~/.factory/logs/server.log`) |
 | `factory stats [--days N]` | Agent calls, failures, fallbacks and stage durations (also the dashboard's Stats page) |
+| `factory chat ["question"] [-p PROJECT] [--chat ID \| --new \| --list]` | Ask read-only questions about a project's code (its default branch); without a question, an interactive session. Also the Chat tab on each project's page |
+| `factory ext list \| install NAME \| remove NAME [--keep-outputs]` | Optional extensions. `archify` adds an Architecture tab to every project |
+| `factory archify [PROJECT] [--diagram] [-l LANG]` | (Archify extension) code analysis, or an LLM-drawn architecture diagram, of the default branch |
 | `factory submit "<task>"` | Queue a task and run it in the background on the server (started if needed); prints its dashboard link. Used by the `/factory` skill |
 | `factory watch [PROJECT] [--off]` / `factory poll` | Turn GitHub issues labelled `factory` into tasks (the server checks every 3 min) / check once now |
 | `factory skill install [--project REPO]` | Install the `/factory` Claude Code skill (`~/.claude/skills/factory/`) |
@@ -172,3 +175,4 @@ Dry-run the CLI without LLMs: `FACTORY_FAKE_SCRIPT=script.yaml factory run …` 
 | **M4** ✅ | Server + dashboard (FastAPI, SSE, React, Excalidraw editor): `factory serve` |
 | **M5** ✅ | GitHub issue intake, comments/answers, `/factory` Claude Code skill, restricted network |
 | **M6** ✅ | Learning (lessons + project memory), stats (`factory stats`, Stats page), `local` code-assistant backend (live once code-assistant #13 lands), launchd service |
+| **M7** ✅ | Project chat (`factory chat`, Chat tab), project page, extensions (`factory ext`) with Archify architecture views |
