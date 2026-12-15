@@ -825,6 +825,7 @@ Lives in `src/factory/extensions/archify/` (`__init__.py`, `install.py`, `runner
 |---|---|---|
 | Chat answer: **Make issue** (item or whole answer) | backlog issue, with context | not offered |
 | Chat: **Start work** / `factory issue start <n>` / label on GitHub | label added, project watched, picked up now | n/a |
+| Projects page: **GitHub issues** (every open issue, read from GitHub when opened; `GET /api/projects/{id}/issues`) → **Start work** on an issue filed on GitHub | label added, project watched, picked up now | n/a |
 | Dashboard New task (`POST /api/tasks`, `start: true`) | started issue, picked up now | direct task (as before) |
 | `POST /api/tasks` with `start: false` | backlog issue | queued task (as before) |
 | `factory submit`, `/factory` | started issue, through the server | direct task (as before) |

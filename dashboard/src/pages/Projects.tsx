@@ -3,6 +3,7 @@ import { api, FINISHED, type ExtensionInfo, type ImageStatus, type Project, type
 import { useLive } from "../live";
 import { Link } from "../router";
 import { AnalyzeForm } from "../components/AnalyzeForm";
+import { ProjectIssues } from "../components/ProjectIssues";
 import { STATUS_TEXT, ago, statusTone } from "../stations";
 
 function ImageState({ id }: { id: string }) {
@@ -81,6 +82,7 @@ function ProjectRow({ p, tasks, reload, label, exts }: {
           <ImageState id={p.id} />
         </p>
         {p.github && <WatchIssues p={p} label={label} reload={reload} />}
+        {p.github && <ProjectIssues project={p.id} label={label} onStarted={reload} />}
       </div>
       <div className="project-tasks">
         {active.length === 0 && recent.length === 0 && <p className="muted">No tasks yet.</p>}

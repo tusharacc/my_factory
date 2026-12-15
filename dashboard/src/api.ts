@@ -150,6 +150,17 @@ export interface Project {
   stack: string[];
 }
 
+export interface ProjectIssue {
+  number: number;
+  title: string;
+  url: string;
+  labels: string[];
+  /** Carries the factory label: the watcher turns it into a task. */
+  started: boolean;
+  task: string | null;
+  task_status: string | null;
+}
+
 export interface WatcherStatus {
   running: boolean;
   label: string;
