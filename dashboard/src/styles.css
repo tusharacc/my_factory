@@ -2498,3 +2498,14 @@ button.gap-uc {
   display: grid;
   gap: 0.3rem;
 }
+
+.project-issues {
+  margin-top: 0.5rem;
+}
+.project-issues summary {
+  cursor: pointer;
+  color: var(--ink-2);
+}
+.project-issues .issue-list {
+  margin-bottom: 0.4rem;
+}

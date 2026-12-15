@@ -138,6 +138,36 @@ def test_backlog_issue_waits_until_it_is_started(ch: ChatHarness, gh_repo: Path)
     ch.wait()
 
 
+def test_issues_filed_on_github_are_listed_and_can_be_started(
+    ch: ChatHarness, gh_repo: Path, plain_repo: Path
+) -> None:
+    p = ch.post("/api/projects", {"path": str(gh_repo)}, code=201)
+    typed = ch.issues.create_issue(REPO, "Typed on GitHub", "no label")  # backlog
+    queued = ch.issues.create_issue(REPO, "Labelled on GitHub", "x", ("factory", "bug"))
+
+    listed = {i["number"]: i for i in ch.get(f"/api/projects/{p['id']}/issues")}
+
+    assert listed[typed.number]["started"] is False and listed[typed.number]["task"] is None
+    assert listed[typed.number]["url"].endswith(f"/issues/{typed.number}")
+    assert listed[queued.number]["started"] is True
+    assert f"issues {REPO} None" in ch.issues.calls  # all open issues, not just labelled
+
+    started = ch.post(f"/api/projects/{p['id']}/issues/{typed.number}/start")
+    ch.wait()
+
+    task = started["task"]["id"]
+    after = {i["number"]: i for i in ch.get(f"/api/projects/{p['id']}/issues")}
+    assert after[typed.number]["task"] == task and after[typed.number]["started"] is True
+    assert after[typed.number]["task_status"]
+
+    local = ch.post("/api/projects", {"path": str(plain_repo)}, code=201)
+    r = ch.client.get(f"/api/projects/{local['id']}/issues")
+    assert r.status_code == 422 and "no GitHub remote" in r.text
+    ch.issues.fail = GitHubError("HTTP 403: no access")
+    r = ch.client.get(f"/api/projects/{p['id']}/issues")
+    assert r.status_code == 502 and "no access" in r.text
+
+
 def test_issue_errors(ch: ChatHarness, gh_repo: Path, plain_repo: Path) -> None:
     p = ch.post("/api/projects", {"path": str(gh_repo)}, code=201)
     local = ch.post("/api/projects", {"path": str(plain_repo)}, code=201)

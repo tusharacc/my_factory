@@ -590,6 +590,35 @@ def create_app(
             "note": note,
         }
 
+    @app.get("/api/projects/{ref}/issues")
+    def project_issues(ref: str, s: Any = S) -> list[dict[str, Any]]:
+        """The project's open GitHub issues: started (labelled, or already a task) or
+        backlog (filed on GitHub without the label), so any of them can be started."""
+        proj = _project(s, ref)
+        repo = github_slug(proj.remote)
+        if not repo:
+            raise HTTPException(422, f"{proj.name} has no GitHub remote")
+        try:
+            issues = issue_client.open_issues(repo, None)
+        except GitHubError as exc:
+            raise HTTPException(502, f"GitHub: {exc}") from exc
+        out = []
+        for i in issues:
+            task_id = task_for_issue(s, repo, i.number)
+            task = s.get(Task, task_id) if task_id else None
+            out.append(
+                {
+                    "number": i.number,
+                    "title": i.title,
+                    "url": i.url,
+                    "labels": list(i.labels),
+                    "started": cfg.github.label in i.labels,
+                    "task": task.id if task else None,
+                    "task_status": str(task.status) if task else None,
+                }
+            )
+        return out
+
     @app.post("/api/projects/{ref}/issues/{number}/start")
     def start_backlog_issue(ref: str, number: int, s: Any = S) -> dict[str, Any]:
         """Pull a backlog issue in: label it, watch the project, pick it up now."""

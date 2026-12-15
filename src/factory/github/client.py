@@ -46,7 +46,10 @@ class PrState:
 
 
 class IssueClient(Protocol):
-    def open_issues(self, repo: str, label: str) -> list[Issue]: ...
+    def open_issues(self, repo: str, label: str | None) -> list[Issue]:
+        """Open issues (not PRs) with ``label``, or all open issues when it is None."""
+        ...
+
     def create_issue(
         self, repo: str, title: str, body: str, labels: tuple[str, ...] = ()
     ) -> Issue: ...
@@ -133,8 +136,9 @@ class GhIssues:
         out = self._run("api", "--paginate", endpoint, "--jq", ".[] | @json")
         return [json.loads(line) for line in out.decode().splitlines() if line.strip()]
 
-    def open_issues(self, repo: str, label: str) -> list[Issue]:
-        items = self._items(f"repos/{repo}/issues?state=open&labels={label}&per_page=100")
+    def open_issues(self, repo: str, label: str | None) -> list[Issue]:
+        only = f"&labels={label}" if label else ""
+        items = self._items(f"repos/{repo}/issues?state=open{only}&per_page=100")
         return [
             Issue(
                 number=int(i["number"]),

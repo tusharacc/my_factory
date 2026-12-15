@@ -108,10 +108,12 @@ class FakeIssues:
     calls: list[str] = field(default_factory=list)
     _next: int = 100
 
-    def open_issues(self, repo: str, label: str) -> list[Issue]:
+    def open_issues(self, repo: str, label: str | None) -> list[Issue]:
         self.calls.append(f"issues {repo} {label}")
         if self.fail:
             raise self.fail
+        if label is None:
+            return list(self.issues.get(repo, []))
         # fixtures added by hand carry no labels: they count as labelled
         return [i for i in self.issues.get(repo, []) if not i.labels or label in i.labels]
 
