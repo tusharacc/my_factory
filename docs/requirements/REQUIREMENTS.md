@@ -241,6 +241,19 @@ As a developer, I want a local web UI to see and steer all factory work.
 - AC-18.5 Projects without a GitHub remote keep direct tasks. `factory run` stays an explicit local escape hatch: it notes the issue-first way and runs without an issue.
 - AC-18.6 Issues are created on the host through `gh`, as the user. Missing labels are created. Tests never reach the real GitHub.
 
+### 4.11 Chat memory (M8, added 2026-12-17)
+
+**US-19 — The chat remembers, through a swappable memory.** As a developer who uses the project chat to work out requirements over many back-and-forth sessions, I want the chat to remember what I told it and what we decided, across conversations, so that I don't have to repeat details (like hardware I described days ago). The memory must be a plug-in, so that I can compare approaches (a memory folder the agent manages, Hindsight, and whatever comes next) and swap them without changing the chat.
+
+- AC-19.1 **Short-term window never drops my own words first.** Within one conversation, every question I asked is sent with the next prompt (up to a cap), and full answers fill the rest of the budget newest-first. A message too long for the remaining budget is skipped, not a reason to stop looking further back. This holds with memory turned off.
+- AC-19.2 **Long-term memory is per project.** What the chat remembers about a project is available in every conversation about that project, including new ones, and in `factory chat`. Other projects never see it.
+- AC-19.3 **Plug and play.** The memory provider is chosen by one config value (`chat.memory.provider`, project-overridable; default `none` until I pick one). The chat code never names a provider. A provider lives in its own folder plus one registry line, so adding or removing one touches nothing else. A provider can add text to the prompt, mount a folder into the chat container, and record an exchange after the answer.
+- AC-19.4 **Folder provider** (the memory-folder approach): the agent gets a per-project folder, writable, beside the read-only code, with instructions to read it first and to record facts, decisions and my preferences as plain Markdown. Only that folder is writable; the code snapshot stays read-only.
+- AC-19.5 **Hindsight provider**: runs in its own container, never on the host. Before answering, the factory recalls what's relevant to my question and adds it to the prompt; after answering, it retains the exchange. If Hindsight is down or slow, the chat still answers (without long-term memory) and says so.
+- AC-19.6 **I can see and correct the memory.** The dashboard shows, per project, what the active provider remembers, and lets me clear it. For the folder provider I can read and edit the files. Answers say when memory was used.
+- AC-19.7 **Safety.** Memory never stores the GitHub token or other secrets the factory knows; nothing from memory reaches task containers or the pipeline yet (chat only in M8). Memory data lives under `~/.factory`, never in the project's repo.
+- AC-19.8 **Comparable.** A built-in evaluation tells a fixed set of facts in one conversation and asks about them in another, then scores each provider the same way, so I can compare providers on my own machine. Tests use fakes; nothing calls a real model or a real Hindsight.
+
 ---
 
 ## 5. Non-functional requirements

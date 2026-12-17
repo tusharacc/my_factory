@@ -169,7 +169,7 @@ def test_history_is_capped(db: Database, home: FactoryPaths, local_repo: Path) -
 
     prompt = fakes.claude.calls[2].prompt
     assert "q-two" in prompt and "a2" in prompt
-    assert "q-one" not in prompt
+    assert "q-one" in prompt and "a1" not in prompt  # questions are kept, older answers not
 
 
 def test_failing_backend_falls_back(db: Database, home: FactoryPaths, local_repo: Path) -> None:

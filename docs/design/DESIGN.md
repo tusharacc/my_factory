@@ -618,6 +618,7 @@ Each milestone goes Developer → QA, with its own commits on a feature branch.
 | **ADR-16** (M7) | Chat answers come from a **read-only snapshot** of the default branch (a local clone under `~/.factory/chat/<project>/repo`, mounted `:ro`), not from the user's checkout or a task workspace | Answers describe what is merged, uncommitted local edits never leak in, and the agent can't write even if a CLI's own guard fails | §19.2 |
 | **ADR-17** (M7) | Chat replies arrive **whole**, with "writing…" progress events, not token streaming | All three CLIs run in one-shot mode with a final-message file; streaming would need a per-CLI stream parser for little gain on answers that take seconds to a minute | §19.2 |
 | **ADR-18** (M7) | Optional features are **extensions**: a module under `src/factory/extensions/<name>/` listed in one registry dict, enabled in config, adding CLI commands, API routes and dashboard tabs through a small hook; the dashboard renders extension tabs generically | Archify can be tried and removed (files, outputs, image, config) without touching the core; later add-ons use the same hook | §19.3 |
+| **ADR-20** (M8) | Chat memory is a **provider plug-in**: `chat/memory/providers/<name>/` plus one line in `chat/memory/registry.py`, chosen by `chat.memory.provider`. A provider can add prompt text, mount a folder into the chat container and record each exchange; the chat code only calls the interface | Memory approaches (agent-managed folder, Hindsight, later others) can be compared and swapped without touching the chat; removing one is a folder + one line | §21 |
 | **ADR-19** (M7) | Archify runs **only in its own container image** (toolchain + Chromium + the pinned release), and its HTML is served from a sandboxed origin with a per-view signed URL and `connect-src 'none'` | Archify is third-party code that runs Node scripts and writes HTML; isolation keeps it away from the host, the API token and the GitHub token | §19.4 |
 
 ## 18. Remaining risks
@@ -659,7 +660,7 @@ Requirements: US-16, US-17 (REQUIREMENTS §4.10). Decisions: ADR-16..19.
    - the project name, stack and commit;
    - the project memory;
    - the list of requirements documents on the default branch;
-   - the last `history_turns` turns (capped at `history_max_chars`);
+   - the earlier conversation, selected as in §21.1 (every question, then recent answers, within `history_max_chars`);
    - the question.
 
    It asks for a direct answer with `path:line` citations and to say when the code doesn't answer it.
@@ -859,3 +860,112 @@ Lives in `src/factory/extensions/archify/` (`__init__.py`, `install.py`, `runner
 **Safety.** Issues and labels are created only by host code through the user's `gh` login; nothing in a container can. Tests: every server in tests gets `FakeIssues`, and an autouse fixture makes `factory.server.app.GhIssues` raise, so a test can't reach GitHub by accident. (While this was built, the old server tests briefly called the real `gh` against the fixture repo `o/r`; GitHub answered 404 and nothing was created.)
 
 **Tests**: `tests/integration/test_issue_first.py` (server + watcher + engine with fakes, chat, CLI, `GhIssues` through a replaced `subprocess.run`). The demo was screenshot-checked with a fake-GitHub server: an answer item → backlog #101 → Start work → task delivered.
+
+## 21. Chat memory (US-19, M8, design 2026-12-17, approval requested)
+
+The chat forgets for two separate reasons, so there are two separate fixes: a better **short-term window** inside a conversation (always on), and a **long-term memory** across conversations behind a provider plug-in (ADR-20). Memory is per project and used by the chat only; tasks and the pipeline don't see it in M8.
+
+### 21.1 Short-term window (AC-19.1)
+
+`chat.service.history()` used to take the last `history_turns` pairs and stops at the first message that doesn't fit `history_max_chars`. Long answers (task drafts of 5–8k characters) therefore push the developer's own details out: in the rpi-home-assistant conversation the LED hardware description fell out after three exchanges. New selection, still pure and deterministic:
+
+1. **The developer's questions first.** Every user message of the conversation, newest first, until `history_user_chars` (default 8,000) is used; older ones beyond that are left out.
+2. **Then answers, newest first,** into what's left of `history_max_chars` (default 12,000), only for the last `history_turns` exchanges. An answer longer than the remaining budget is **skipped, not a stop**; answers over `history_answer_max` (default 4,000) are cut to their head with a "(trimmed)" note.
+3. Output stays in conversation order, so the prompt reads as a dialogue. Config: three new `chat.*` keys with defaults; existing keys keep their meaning.
+
+### 21.2 The provider interface (AC-19.3, ADR-20)
+
+```
+src/factory/chat/memory/
+  base.py        MemoryProvider (Protocol), MemoryContext, MemoryPlan, MemoryView, MemoryError
+  registry.py    PROVIDERS = {"none": ..., "folder": ..., "hindsight": ...}   # the only place names appear
+  providers/
+    none/        no long-term memory (default)
+    folder/      §21.3
+    hindsight/   §21.4
+```
+
+```python
+@dataclass
+class MemoryContext:            # what a provider gets; nothing else
+    project_id: str; project_name: str; chat_id: str
+    paths: FactoryPaths; options: dict[str, Any]   # the provider's own settings
+    docker: Docker | None
+
+@dataclass
+class MemoryPlan:               # what a provider gives the chat for one question
+    prompt: str = ""                               # added to the chat prompt under "Memory"
+    mounts: list[Mount] = ()                       # Mount(host, inside, writable)
+    used: str = ""                                 # shown under the answer: "memory: 4 facts"
+    note: str = ""                                 # shown when memory failed: "memory unavailable: …"
+
+class MemoryProvider(Protocol):
+    name: str
+    def options_model(self) -> type[BaseModel]: ...            # validates chat.memory.options
+    def prepare(self, ctx, question: str) -> MemoryPlan: ...    # before the answer
+    def record(self, ctx, question: str, answer: str) -> None:  # after it (best effort)
+    def view(self, ctx) -> MemoryView: ...                      # files or items, for the dashboard
+    def clear(self, ctx) -> None: ...
+```
+
+- **Config:** `chat: {memory: {provider: none, options: {}}}`, global with a project override (`.factory.yaml`). The core model holds `provider: str` and `options: dict`; the provider's own Pydantic model validates `options`, and errors name the path (`chat.memory.options.llm.model`). An unknown provider name is a `ConfigError` listing the registered ones.
+- **The chat's side** (`ChatService.ask`): resolve the provider → `plan = provider.prepare(ctx, question)` → render the prompt with `memory=plan.prompt` (a new key of `chat/prompt.md`, empty when there is none; StrictUndefined-safe) → prepare the chat container with `plan.mounts` → answer → store `plan.used`/`plan.note` on the message → `provider.record(...)` in a background thread, whose errors are logged, never shown as a failed answer.
+- **Failure never blocks an answer:** `prepare` gets a time budget (default 10 s); an exception or timeout becomes `MemoryPlan(note="memory unavailable: …")` and the chat answers without memory (AC-19.5).
+- **Data:** `chat_messages.memory` (text, nullable), migration `0007`: what the provider reported for that answer.
+- **Containers:** `prepare_chat` takes the extra mounts. The chat container is long-lived, and mounts are fixed when it is created, so a `factory.mounts` label (a hash of the mount list) is compared like `factory.image` today and the container is recreated when it changes (e.g. switching provider).
+
+### 21.3 Folder provider (AC-19.4): the agent manages its memory
+
+Follows Anthropic's memory-tool pattern: the agent has a directory that persists across sessions and is told to check it first and keep it up to date; the factory doesn't decide what's remembered.
+
+- **Where:** `~/.factory/chat/<project>/memory/`, mounted **read-write** at `/memory` (the code snapshot stays read-only at `/workspace`). Nothing in the project's repo.
+- **Prompt** (`providers/folder/prompt.md`): read `/memory/README.md` first and follow its index; record facts the developer states (hardware, constraints), decisions, open questions and preferences, one topic per file, updated rather than appended twice; write what was decided, not the conversation; no secrets, tokens or keys; keep it under the size cap. On first use `README.md` is created with that structure.
+- **Caps:** `options.max_kb` (default 256). Over the cap, the prompt asks the agent to consolidate; `prepare` reports the size in `used`.
+- **Secrets (AC-19.7):** after each answer `record()` scans the folder for the credential values the factory holds (`~/.factory/secrets/*`, the `gh` token, `credentials_env`) and for token-shaped strings; matches are replaced with `[redacted]` and logged.
+- **Host mode:** in containers every CLI may already write wherever a writable mount is. On the host the chat runs read-only, so `AgentRequest` gets `writable_dirs` (`/memory`'s host path): claude gets `--add-dir` plus the write tools, codex `--add-dir` under `workspace-write`, gemini `auto_edit`. Stray writes to the snapshot are harmless: it is reset (`checkout --force`, `clean -fdx`) before every question.
+- **View/edit:** the files are listed and editable in the dashboard (§21.5); `clear` empties the folder.
+
+### 21.4 Hindsight provider (AC-19.5): the factory manages memory
+
+[Hindsight](https://github.com/vectorize-io/hindsight) (MIT; now Hindsight AI, hindsight.ai) is a memory service: **retain** extracts facts from content with an LLM, **recall** finds the relevant ones (semantic, keyword, graph and temporal search with a local reranker; no LLM call per the docs as far as checked), **reflect** reasons over them with an LLM.
+
+- **Service:** one container, `factory-hindsight`, shared by all projects, started on demand and stopped when idle like the chat container; never on the host. The image is pinned by version and digest (`options.image`; the 1.0 docs are marked unmaintained, 1.3 is current, so the build phase pins 1.3.x). API port 8888 published on **127.0.0.1 only** (`options.port`, default 4688); its UI (9999) on 127.0.0.1:4689, linked from the dashboard. Data in the volume `factory-hindsight-data` (embedded Postgres at `/home/hindsight/.pg0`).
+- **Banks:** one per project, `factory-<project_id>`, created on first retain.
+- **Before an answer:** `POST …/banks/{bank}/memories/recall` with the question (trimmed to Hindsight's 500-token query limit), `budget: mid`, `max_tokens` from options (default 2,000) → a "What you remember about this project" list in the prompt; `used` = "memory: N facts". Timeout 10 s.
+- **After an answer:** `POST …/banks/{bank}/memories` with one item: the question and the answer, `context` "chat about <project>", `document_id` = the message id (so a retry replaces, never duplicates), `timestamp`; `async: true`, so the chat isn't slowed by fact extraction.
+- **View/clear:** `GET …/memories/list` (items) and `DELETE …/banks/{bank}/memories`.
+- **The exact paths and bodies** are taken from the pinned version's OpenAPI spec (`hindsight.ai/oss/openapi.json`) during the build and live in one module, `providers/hindsight/client.py`; nothing else knows Hindsight's API, so a version change touches one file.
+- **LLM (needed by retain):** `options.llm: {provider, model, base_url?}`, passed as `HINDSIGHT_API_LLM_*`. The key comes from `factory login hindsight` (stored under `~/.factory/secrets/`, like gemini) or the environment, never the GitHub token. Supported providers include openai, anthropic, gemini, groq and ollama; a local Ollama on the Mac is reachable as `http://host.docker.internal:11434/v1`. Hindsight needs a model with structured output; the docs warn small/free tiers may not do. **Privacy:** with a cloud LLM, every chat exchange (including code the answer quotes) goes to that provider for extraction; with Ollama nothing leaves the Mac.
+- **Network:** the container needs the LLM endpoint and, on first start, the embedding and reranker models from Hugging Face; it runs on its own network, not the project containers' restricted one.
+- **Health:** `prepare` checks the service first; down, starting (first start downloads models) or failing → `note`, answer without memory.
+
+### 21.5 Seeing and correcting memory (AC-19.6)
+
+- **API:** `GET /api/projects/{id}/memory` → `{provider, ready, note, view}`, where `view` is `{kind: "files", files: [{name, size, text}]}` or `{kind: "items", items: [{id, text, type, when}], total}`. `PUT /api/projects/{id}/memory/files/{name}` (folder only; names checked against `..` and absolute paths). `DELETE /api/projects/{id}/memory` clears it.
+- **Dashboard:** the Chat tab gets a **Memory** panel: the provider and its state, the files (editable) or the remembered items, and **Clear memory** (with confirmation). Under each answer, the `memory` line ("memory: 4 facts", "memory unavailable: Hindsight is starting").
+- **CLI:** `factory memory show|clear <project>`.
+
+### 21.6 Comparing providers (AC-19.8)
+
+`factory memory eval [--provider P …] [--backend B]` runs a fixed script (`chat/memory/eval/script.yaml`: 10 facts in the style of real use, e.g. hardware, a decision, a preference, a later correction, and 10 questions with expected key terms) against a **scratch project**, a tiny generated repo under the factory home, so real projects' memory is untouched:
+
+1. conversation A states the facts, one per message;
+2. a new conversation B asks the questions;
+3. each answer is scored by its expected terms (and the correction must win over the original fact).
+
+The output is a table per provider: score, answers that used memory, time and tokens. Each run uses real model calls, so it only runs when asked, never in tests.
+
+### 21.7 Tests and build order
+
+- **Tests:** a `FakeMemory` provider records calls. The folder provider is tested with `HostRuntime` and a scripted fake backend that writes to `/memory`. Hindsight is tested with a local fake HTTP server and the fake `docker` binary. The window selection has table tests, including the LED case. Nothing reaches a real model or a real Hindsight.
+- **Build order** (each reviewed before the next):
+  1. short-term window;
+  2. interface, registry, `none` and folder providers, migration, mounts, dashboard panel, CLI;
+  3. Hindsight provider and `factory login hindsight`;
+  4. evaluation.
+- **Risks:**
+  - Hindsight's churn (pinned version, one client module);
+  - Hindsight needs an LLM key or a capable local model;
+  - an agent filling the folder with noise (instructions, cap, visible and editable);
+  - recreating a running chat container when mounts change.
+

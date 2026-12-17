@@ -150,8 +150,14 @@ class LearningConfig(_Model):
 class ChatConfig(_Model):
     """Project chat (design §19.2)."""
 
-    history_turns: int = Field(default=6, ge=0, le=50)  # earlier question/answer pairs sent
+    # The conversation sent with each question (design §21.1): every earlier question of the
+    # developer (newest first, up to history_user_chars), then the answers of the last
+    # history_turns exchanges, newest first, in what is left of history_max_chars; an answer
+    # is cut to history_answer_max, and one that doesn't fit is skipped, not a stop.
+    history_turns: int = Field(default=6, ge=0, le=50)
     history_max_chars: int = Field(default=12000, ge=1000)
+    history_user_chars: int = Field(default=8000, ge=0)
+    history_answer_max: int = Field(default=4000, ge=500)
     timeout_s: int = Field(default=300, ge=30, le=3600)
     idle_minutes: int = Field(default=15, ge=1)  # stop the chat container after this
 
