@@ -201,3 +201,44 @@ def test_update_local_needs_github(ch: ChatHarness, local_repo: Path) -> None:
     p = ch.post("/api/projects", {"path": str(local_repo)}, code=201)
     r = ch.client.post(f"/api/projects/{p['id']}/update-local")
     assert r.status_code == 422 and "no GitHub remote" in r.text
+
+
+def test_memory_can_be_viewed_edited_and_cleared(ch: ChatHarness, local_repo: Path) -> None:
+    """Design §21.5: GET shows the provider and what it holds; PUT edits a file; DELETE clears."""
+    p = ch.post("/api/projects", {"path": str(local_repo)}, code=201)
+    off = ch.get(f"/api/projects/{p['id']}/memory")
+    assert off["provider"] == "none" and off["view"]["kind"] == "none"
+    assert "folder" in off["providers"]
+    r = ch.client.put(f"/api/projects/{p['id']}/memory/files/a.md", json={"text": "x"})
+    assert r.status_code == 422 and "none" in r.json()["detail"]
+
+    (local_repo / ".factory.yaml").write_text("chat: {memory: {provider: folder}}\n")
+    r = ch.client.put(
+        f"/api/projects/{p['id']}/memory/files/decisions/led.md", json={"text": "30 fps\n"}
+    )
+    assert r.status_code == 200, r.text
+    mem = ch.get(f"/api/projects/{p['id']}/memory")
+    assert mem["provider"] == "folder" and mem["editable"]
+    files = [(f["name"], f["text"]) for f in mem["view"]["files"]]
+    assert files == [("decisions/led.md", "30 fps\n")]
+
+    bad = ch.client.put(f"/api/projects/{p['id']}/memory/files/..%2Fx.md", json={"text": "x"})
+    assert bad.status_code in (404, 422)
+    r = ch.client.delete(f"/api/projects/{p['id']}/memory")
+    assert r.status_code == 200 and r.json()["cleared"]
+    assert ch.get(f"/api/projects/{p['id']}/memory")["view"]["files"] == []
+
+    (local_repo / ".factory.yaml").write_text("chat: {memory: {provider: nope}}\n")
+    r = ch.client.get(f"/api/projects/{p['id']}/memory")
+    assert r.status_code == 422 and "chat.memory.provider" in r.json()["detail"]
+
+
+def test_an_answer_shows_what_memory_did(ch: ChatHarness, local_repo: Path) -> None:
+    (local_repo / ".factory.yaml").write_text("chat: {memory: {provider: folder}}\n")
+    ch.chat_fakes.claude.script["chat"] = [step(message="ok")]
+    p = ch.post("/api/projects", {"path": str(local_repo)}, code=201)
+    c = ch.post(f"/api/projects/{p['id']}/chats", {}, code=201)
+    ch.post(f"/api/chats/{c['id']}/messages", {"text": "remember this"}, code=202)
+    chat = ch.settle(c["id"])
+    assert chat["messages"][0]["memory"] is None
+    assert chat["messages"][1]["memory"].startswith("memory folder: 1 file")

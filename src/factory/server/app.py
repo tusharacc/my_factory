@@ -27,13 +27,16 @@ from fastapi.responses import (
     StreamingResponse,
 )
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 
 from factory import extensions as exts
 from factory.chat.issues import file_from_chat
+from factory.chat.memory.base import MemoryContext, MemoryError, MemoryProvider
+from factory.chat.memory.registry import open_memory
+from factory.chat.memory.views import memory_view
 from factory.chat.service import (
     ChatError,
     ChatService,
@@ -144,6 +147,10 @@ class NewTask(BaseModel):
     start: bool = True
     # where the request came from; a GitHub project's issue says so (issue-first, §20)
     source: TaskSource = TaskSource.DASHBOARD
+
+
+class MemoryFileBody(BaseModel):
+    text: str = Field(max_length=1_000_000)
 
 
 class NewChatIssue(BaseModel):
@@ -595,6 +602,49 @@ def create_app(
             "task": task,
             "note": note,
         }
+
+    # ---------------------------------------------------------- chat memory (§21.5)
+
+    def _memory(s: Any, ref: str) -> tuple[MemoryProvider, MemoryContext]:
+        proj = _project(s, ref)
+        cfg = _cfg(proj.path)
+        try:
+            return open_memory(
+                paths,
+                cfg,
+                proj.id,
+                proj.name,
+                container=cfg.runtime.mode == "container",
+                docker=docker,
+            )
+        except ConfigError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get("/api/projects/{ref}/memory")
+    def get_memory(ref: str, s: Any = S) -> dict[str, Any]:
+        provider, ctx = _memory(s, ref)
+        try:
+            return memory_view(provider, ctx)
+        except MemoryError as exc:
+            raise HTTPException(502, str(exc)) from exc
+
+    @app.put("/api/projects/{ref}/memory/files/{name:path}")
+    def put_memory_file(ref: str, name: str, body: MemoryFileBody, s: Any = S) -> dict[str, Any]:
+        provider, ctx = _memory(s, ref)
+        try:
+            provider.write(ctx, name, body.text)
+        except MemoryError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"name": name, "size": len(body.text.encode())}
+
+    @app.delete("/api/projects/{ref}/memory")
+    def clear_memory(ref: str, s: Any = S) -> dict[str, Any]:
+        provider, ctx = _memory(s, ref)
+        try:
+            provider.clear(ctx)
+        except MemoryError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        return {"cleared": True, "provider": provider.name}
 
     @app.post("/api/projects/{ref}/update-local")
     def update_local(ref: str, s: Any = S) -> dict[str, Any]:

@@ -6,6 +6,7 @@ import { navigate } from "../router";
 import { ago } from "../stations";
 import { IssueDraft, IssueList } from "./IssueDraft";
 import { Markdown } from "./Markdown";
+import { MemoryPanel } from "./MemoryPanel";
 
 const SUGGESTIONS = [
   "What does this project do, and where does its main flow start?",
@@ -91,6 +92,7 @@ function Message({ m, ctx }: { m: ChatMessage; ctx: IssueContext }) {
         {m.backend}
         {m.seconds != null && <> · {Math.round(m.seconds)} s</>}
         {m.commit && <> · read at <code>{m.commit.slice(0, 10)}</code></>}
+        {m.memory && <> · <span className={m.memory.startsWith("memory unavailable") ? "chat-memory is-off" : "chat-memory"}>{m.memory}</span></>}
         {ctx.github && draft === null && (
           <button className="link-button" onClick={() => setDraft(m.text)}>Make an issue from this answer</button>
         )}
@@ -272,6 +274,7 @@ export function ChatPanel({ project, github, branch, selected }: {
 }) {
   const [chats, setChats] = useState<Chat[] | null>(null);
   const [error, setError] = useState("");
+  const showMemory = selected === "memory";
 
   const select = useCallback((id: string | null) => {
     navigate(`/projects/${project}?tab=chat${id ? `&chat=${id}` : ""}`);
@@ -282,7 +285,7 @@ export function ChatPanel({ project, github, branch, selected }: {
   useEffect(load, [load]);
   useLive(load, (e) => e.type.startsWith("chat.") && e.payload.project_id === project, [project]);
 
-  const current = selected ?? chats?.[0]?.id ?? null;
+  const current = (showMemory ? null : selected) ?? chats?.[0]?.id ?? null;
   const create = async () => {
     try {
       const c = await api.post<Chat>(`/projects/${project}/chats`, {});
@@ -305,7 +308,7 @@ export function ChatPanel({ project, github, branch, selected }: {
         <ul>
           {chats?.map((c) => (
             <li key={c.id}>
-              <button className={c.id === current ? "is-active" : ""} aria-current={c.id === current}
+              <button className={c.id === current && !showMemory ? "is-active" : ""} aria-current={c.id === current && !showMemory}
                 onClick={() => select(c.id)}>
                 <span className="chat-list-title">{c.title}</span>
                 <span className="muted">
@@ -316,9 +319,13 @@ export function ChatPanel({ project, github, branch, selected }: {
             </li>
           ))}
         </ul>
+        <button className={`chat-memory-link${showMemory ? " is-active" : ""}`} aria-current={showMemory}
+          onClick={() => select("memory")}>Memory</button>
         {error && <p className="form-error" role="alert">{error}</p>}
       </nav>
-      {current ? (
+      {showMemory ? (
+        <MemoryPanel project={project} />
+      ) : current ? (
         <Thread key={current} chatId={current} project={project} github={github} branch={branch} onChanged={(gone?: boolean) => { load(); if (gone) select(null); }} />
       ) : (
         <p className="empty">Opening a conversation…</p>

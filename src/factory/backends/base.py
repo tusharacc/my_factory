@@ -39,6 +39,9 @@ class AgentRequest:
     env: dict[str, str] = field(default_factory=dict)  # extra environment for the CLI
     host_workspace: Path | None = None
     host_out_dir: Path | None = None
+    # folders (as the agent sees them) it may write in although it doesn't write code, e.g.
+    # the chat's memory folder (design §21.3); only needed outside a container
+    writable_dirs: list[Path] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.host_workspace = self.host_workspace or self.workspace

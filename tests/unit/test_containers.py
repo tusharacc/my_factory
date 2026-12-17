@@ -610,6 +610,8 @@ def test_chat_container_mounts_the_snapshot_read_only(
     env.cfg = FactoryConfig.model_validate({"commands": {"setup": "pip install -e ."}})
     tag = ImageBuilder.project_tag(env.project_id, env.repo, env.cfg, env.stack)
     fake_docker.rule("image inspect", 0)
+    mounts_label = 'container inspect -f {{index .Config.Labels "factory.mounts"}}'
+    fake_docker.rule(mounts_label, 1)  # before the general label rule: rules match in order
     fake_docker.rule("container inspect -f {{index", 1)  # no chat container yet
     fake_docker.rule("container inspect -f {{.State", 0, "created\n")
     rt = ContainerRuntime(home, fake_docker.docker)
@@ -627,7 +629,10 @@ def test_chat_container_mounts_the_snapshot_read_only(
     assert [c[0] for c in fake_docker.calls()][-1] == "start"
     assert not any(c[0] == "exec" for c in fake_docker.calls())  # setup never runs
 
-    # same image: reused; a new project image: recreated
+    layout = next(a for a in create if a.startswith("factory.mounts=")).split("=", 1)[1]
+    fake_docker.rule(mounts_label, 0, layout + "\n")
+
+    # same image and mounts: reused; a new project image: recreated
     fake_docker.rule("container inspect -f {{index", 0, tag + "\n")
     fake_docker.rule("container inspect -f {{.State", 0, "running\n")
     n = len(fake_docker.calls())
@@ -637,5 +642,17 @@ def test_chat_container_mounts_the_snapshot_read_only(
     n = len(fake_docker.calls())
     rt.prepare_chat(env, snap, scratch)
     assert [c[0] for c in fake_docker.calls()[n:] if c[0] in ("rm", "create")] == ["rm", "create"]
+
+    # a memory folder (design §21.3): mounted writable, and the container is recreated for it
+    fake_docker.rule("container inspect -f {{index", 0, tag + "\n")
+    memory = tmp_path / "memory"
+    n = len(fake_docker.calls())
+    ex = rt.prepare_chat(env, snap, scratch, {memory: Path("/memory")})
+    new = fake_docker.calls()[n:]
+    assert [c[0] for c in new if c[0] in ("rm", "create")] == ["rm", "create"]
+    joined = " ".join(next(c for c in new if c[0] == "create"))
+    assert f"-v {memory.resolve()}:/memory " in joined  # writable: no :ro
+    assert memory.is_dir()
+    assert ex.agent_path(memory / "README.md") == Path("/memory/README.md")
     rt.stop_chat("p1")
     assert fake_docker.calls()[-1][:1] == ["stop"]

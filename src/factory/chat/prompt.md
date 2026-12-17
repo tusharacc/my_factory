@@ -24,6 +24,10 @@ the current directory: a read-only checkout of branch `{{ branch }}` at commit `
 {% for d in documents %}- `{{ d }}`
 {% endfor %}
 {% endif %}
+{% if chat_memory %}
+
+{{ chat_memory }}
+{% endif %}
 {% if history %}
 
 ## Conversation so far

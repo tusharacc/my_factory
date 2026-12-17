@@ -14,6 +14,8 @@ import os
 import secrets
 import threading
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -27,9 +29,11 @@ from sqlalchemy.orm import Session, object_session
 
 from factory.backends.base import AgentRequest, ErrorKind
 from factory.backends.registry import BackendRegistry, BackendUnavailable
+from factory.chat.memory.base import MemoryContext, MemoryPlan, MemoryProvider
+from factory.chat.memory.registry import open_memory
 from factory.containers.docker import DockerError
 from factory.containers.images import ImageError
-from factory.containers.runtime import ChatRuntime, TaskEnv, runtime_for
+from factory.containers.runtime import ChatRuntime, ContainerRuntime, TaskEnv, runtime_for
 from factory.core.config import ConfigError, FactoryConfig, Role, load_config
 from factory.core.db import Database
 from factory.core.models import Chat, ChatIssue, ChatMessage, Invocation, Project
@@ -114,6 +118,7 @@ def message_view(m: ChatMessage) -> dict[str, Any]:
         "model": m.model,
         "commit": m.commit,
         "behind": m.behind,
+        "memory": m.memory,
         "seconds": m.seconds,
         "created_at": _iso(m.created_at),
         "issues": [issue_view(i) for i in m.issues],
@@ -217,6 +222,8 @@ class ChatService:
     runtime: ChatRuntime | None = None
     on_line: Callable[[str], None] | None = None
     idle_stop: bool = True  # stop the chat container after chat.idle_minutes without use
+    memory_async: bool = True  # record memory after the answer in a background thread
+    memory_timeout_s: float = 10.0  # a provider's prepare() longer than this is skipped
     _timers: dict[str, threading.Timer] = field(default_factory=dict, init=False, repr=False)
 
     def ask(self, chat_id: str, text: str) -> dict[str, Any]:
@@ -249,6 +256,8 @@ class ChatService:
                 branch = project.default_branch or default_branch(repo)
                 stack = list(project.stack.get("languages", []))
                 name = project.name
+            runtime = self.runtime or runtime_for(cfg, self.paths, self.on_line)
+            mem, mem_ctx, plan = self._memory(cfg, runtime, pid, name, chat_id, text)
             try:
                 snap = refresh(self.paths, pid, repo, branch)
                 # the answer reads the local branch; say if GitHub's has moved on (pull to see it)
@@ -263,18 +272,22 @@ class ChatService:
                     else "",
                     documents=documents(snap, cfg),
                     history=past,
+                    chat_memory=plan.prompt,
                     question=text,
                 )
-                runtime = self.runtime or runtime_for(cfg, self.paths, self.on_line)
                 scratch = chat_dir(self.paths, pid) / "scratch"
                 out = scratch / chat_id
                 out.mkdir(parents=True, exist_ok=True)
                 env = TaskEnv(f"chat-{pid}", pid, repo, stack, snap.path, scratch, cfg)
-                executor = runtime.prepare_chat(env, snap.path, scratch)
+                mounts = {m.host: m.inside for m in plan.mounts}
+                executor = runtime.prepare_chat(env, snap.path, scratch, mounts)
             except (GitError, DockerError, ImageError, OSError) as exc:
                 return self._reply(chat_id, "error", f"The chat couldn't start: {exc}")
             try:
-                return self._answer(chat_id, pid, cfg, prompt, snap, executor, out, behind)
+                reply = self._answer(chat_id, pid, cfg, prompt, snap, executor, out, behind, plan)
+                if reply["role"] == "assistant":
+                    self._record(mem, mem_ctx, text, reply["text"])
+                return reply
             finally:
                 if self.idle_stop:
                     self._schedule_stop(runtime, pid, cfg.chat.idle_minutes)
@@ -298,6 +311,61 @@ class ChatService:
             timer.cancel()
         self._timers.clear()
 
+    # ------------------------------------------------------------ memory (§21.2)
+
+    def _memory(
+        self,
+        cfg: FactoryConfig,
+        runtime: ChatRuntime,
+        pid: str,
+        name: str,
+        chat_id: str,
+        question: str,
+    ) -> tuple[MemoryProvider | None, MemoryContext | None, MemoryPlan]:
+        """The provider's plan for this question. Memory never stops an answer: a bad
+        config, an error or a slow provider gives a plan with a note and no memory."""
+        container = isinstance(runtime, ContainerRuntime)
+        try:
+            provider, ctx = open_memory(
+                self.paths,
+                cfg,
+                pid,
+                name,
+                container=container,
+                docker=runtime.docker if isinstance(runtime, ContainerRuntime) else None,
+                chat_id=chat_id,
+            )
+        except ConfigError as exc:
+            return None, None, MemoryPlan(note=f"memory unavailable: {exc}")
+        pool = ThreadPoolExecutor(max_workers=1)
+        try:
+            plan = pool.submit(provider.prepare, ctx, question).result(self.memory_timeout_s)
+        except FutureTimeout:
+            return provider, ctx, MemoryPlan(note="memory unavailable: it took too long")
+        except Exception as exc:
+            return provider, ctx, MemoryPlan(note=f"memory unavailable: {exc}")
+        finally:
+            pool.shutdown(wait=False)
+        return provider, ctx, plan
+
+    def _record(
+        self, provider: MemoryProvider | None, ctx: MemoryContext | None, q: str, a: str
+    ) -> None:
+        if provider is None or ctx is None:
+            return
+
+        def run() -> None:
+            try:
+                provider.record(ctx, q, a)
+            except Exception as exc:
+                if self.on_line:
+                    self.on_line(f"memory: {provider.name} couldn't record: {exc}")
+
+        if self.memory_async:
+            threading.Thread(target=run, name=f"memory-{ctx.project_id}", daemon=True).start()
+        else:
+            run()
+
     # ------------------------------------------------------------ helpers
 
     def _answer(
@@ -310,6 +378,7 @@ class ChatService:
         executor: Any,
         out: Path,
         behind: int | None = None,
+        plan: MemoryPlan | None = None,
     ) -> dict[str, Any]:
         problems: list[str] = []
         with self.db.session() as s:
@@ -351,6 +420,7 @@ class ChatService:
                 timeout_s=cfg.chat.timeout_s,
                 sandboxed=executor.sandboxed,
                 env=_backend_env(cfg, choice.backend, executor.sandboxed),
+                writable_dirs=[executor.agent_path(d) for d in (plan.writable if plan else [])],
             )
             resp = backend.invoke(req, executor)
             raw = resp.raw
@@ -385,6 +455,7 @@ class ChatService:
                     model=model,
                     commit=snap.commit,
                     behind=behind,
+                    memory=(plan.note or plan.used or None) if plan else None,
                     seconds=raw.seconds,
                 )
             detail = error_detail(raw.stderr or raw.stdout)[:200] if raw else ""

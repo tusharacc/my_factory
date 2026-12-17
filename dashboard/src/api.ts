@@ -150,6 +150,22 @@ export interface Project {
   stack: string[];
 }
 
+/** What the chat remembers about a project (design §21.5). */
+export interface ProjectMemory {
+  provider: string;
+  title: string;
+  description: string;
+  editable: boolean;
+  providers: string[];
+  view: {
+    kind: "none" | "files" | "items";
+    files: { name: string; size: number; text: string }[];
+    items: { id: string; text: string; type: string; when: string }[];
+    total: number;
+    note: string;
+  };
+}
+
 export interface ProjectIssue {
   number: number;
   title: string;
@@ -331,6 +347,8 @@ export interface ChatMessage {
   commit: string | null;
   /** Commits GitHub's default branch had that the local one (which the answer read) lacked. */
   behind: number | null;
+  /** What long-term memory did for this answer ("memory folder: 3 files, 2.1 KB"), or why not. */
+  memory: string | null;
   seconds: number | null;
   created_at: string;
   issues: ChatIssue[];

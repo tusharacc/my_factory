@@ -2528,3 +2528,81 @@ button.gap-uc {
   background: var(--ok-soft, var(--attend-soft));
   border-left-color: var(--ok, var(--attend));
 }
+
+/* chat memory (design §21.5) */
+.chat-memory-link {
+  margin-top: 0.6rem;
+  text-align: left;
+  background: none;
+  border: 1px solid var(--rule-soft);
+  border-radius: var(--r-panel);
+  padding: 0.45rem 0.6rem;
+  cursor: pointer;
+  color: var(--ink-2);
+}
+.chat-memory-link.is-active,
+.chat-memory-link:hover {
+  border-color: var(--rule);
+  color: inherit;
+}
+.chat-memory.is-off {
+  color: var(--attend);
+}
+.memory-provider {
+  margin: 0 0 0.8rem;
+}
+.memory-off pre {
+  display: inline-block;
+  padding: 0.5rem 0.8rem;
+  background: var(--paper-2, #f4f2ee);
+  border-radius: var(--r-panel);
+}
+.memory-files {
+  display: grid;
+  grid-template-columns: minmax(12rem, 16rem) 1fr;
+  gap: 1rem;
+  align-items: start;
+}
+.memory-files ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.2rem;
+}
+.memory-files li button {
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--r-panel);
+  padding: 0.35rem 0.5rem;
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.memory-files li button.is-active {
+  border-color: var(--rule);
+}
+.memory-editor textarea {
+  width: 100%;
+  min-height: 24rem;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: var(--t-s);
+  padding: 0.6rem;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-panel);
+  resize: vertical;
+}
+.memory-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.4rem;
+}
+.memory-items ul {
+  margin: 0;
+  padding-left: 1.2rem;
+  display: grid;
+  gap: 0.3rem;
+}

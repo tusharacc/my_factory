@@ -267,7 +267,9 @@ class RecordingRuntime(HostRuntime):
         self.prepared: list[tuple[str, Path, Path]] = []
         self.stopped: list[str] = []
 
-    def prepare_chat(self, env: TaskEnv, snapshot: Path, scratch: Path) -> HostExecutor:
+    def prepare_chat(
+        self, env: TaskEnv, snapshot: Path, scratch: Path, extra: dict[Path, Path] | None = None
+    ) -> HostExecutor:
         self.prepared.append((env.project_id, snapshot, scratch))
         return HostExecutor()
 

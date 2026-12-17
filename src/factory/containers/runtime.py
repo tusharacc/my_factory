@@ -6,6 +6,7 @@ A runtime prepares an :class:`Executor` for a task and manages its lifecycle:
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import time
@@ -80,7 +81,9 @@ class Runtime(Protocol):
 class ChatRuntime(Protocol):
     """Where project chat runs (design §19.2)."""
 
-    def prepare_chat(self, env: TaskEnv, snapshot: Path, scratch: Path) -> Executor: ...
+    def prepare_chat(
+        self, env: TaskEnv, snapshot: Path, scratch: Path, extra: dict[Path, Path] | None = None
+    ) -> Executor: ...
     def stop_chat(self, project_id: str) -> None: ...
 
 
@@ -96,7 +99,9 @@ class HostRuntime:
     def release(self, task_id: str, *, keep: bool) -> None:
         pass
 
-    def prepare_chat(self, env: TaskEnv, snapshot: Path, scratch: Path) -> Executor:
+    def prepare_chat(
+        self, env: TaskEnv, snapshot: Path, scratch: Path, extra: dict[Path, Path] | None = None
+    ) -> Executor:
         return HostExecutor()
 
     def stop_chat(self, project_id: str) -> None:
@@ -228,13 +233,23 @@ class ContainerRuntime:
             args += ["--network", network_name(env.project_id)]
         return [*args, image, "sleep", "infinity"]
 
-    def prepare_chat(self, env: TaskEnv, snapshot: Path, scratch: Path) -> Executor:
+    def prepare_chat(
+        self, env: TaskEnv, snapshot: Path, scratch: Path, extra: dict[Path, Path] | None = None
+    ) -> Executor:
         """The project's chat container (design §19.2): the project image with the read-only
-        snapshot at /workspace and a scratch dir at /factory. No setup command runs: nothing
-        is built. Recreated when the project image changed."""
+        snapshot at /workspace and a scratch dir at /factory, plus ``extra`` writable mounts
+        (host → inside; e.g. the memory folder, §21.3). No setup command runs: nothing is
+        built. Recreated when the project image or the mounts changed (mounts are fixed when a
+        container is created)."""
         self.docker.ensure_running(on_wait=self.on_line)
         name = chat_container_name(env.project_id)
         mounts = {snapshot: WORKSPACE, scratch: FACTORY_DIR}
+        for host, inside in (extra or {}).items():
+            host.mkdir(parents=True, exist_ok=True)
+            mounts[host] = inside
+        layout = hashlib.sha256(
+            "\n".join(f"{h.resolve()}:{i}" for h, i in sorted(mounts.items())).encode()
+        ).hexdigest()[:16]
         exec_env = self._credentials_env(env.cfg)
         if env.cfg.network.mode == "restricted":
             exec_env.update(Egress(self.paths, self.docker).ensure(env.project_id, env.cfg))
@@ -242,11 +257,14 @@ class ContainerRuntime:
             env.project_id, env.repo, env.cfg, env.stack, on_line=self.on_line
         )
         label = self.docker.container_label(name, "factory.image")
-        if label is not None and label != image:
+        if label is not None and (
+            label != image or self.docker.container_label(name, "factory.mounts") != layout
+        ):
             self.docker.remove(name)
             label = None
         if label is None:
             labels = {"factory.chat": env.project_id, "factory.image": image}
+            labels["factory.mounts"] = layout
             self.docker.create(
                 self.create_args(
                     env, name, image, mounts, readonly=frozenset({snapshot}), labels=labels
