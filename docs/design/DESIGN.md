@@ -645,6 +645,7 @@ Requirements: US-16, US-17 (REQUIREMENTS §4.10). Decisions: ADR-16..19.
 **Data** (migration `0004`):
 - `chats(id, project_id → projects, title, backend, created_at, updated_at)`
 - `chat_messages(id, chat_id → chats, role user|assistant|error, text, backend, model, commit, seconds, created_at)`
+- `chat_messages.behind` (migration `0006`): commits GitHub's default branch had that the local one lacked when the answer was written. Answers read the local branch; on each question (no polling) GitHub's branch is fetched into the snapshot as `refs/remotes/github/<branch>`, never into the user's checkout, and the dashboard asks the user to pull when it is > 0. `None` when it can't be told (no GitHub remote, offline, no access).
 - `invocations.stage_run_id` becomes nullable, plus a new `invocations.purpose` (`chat`, `archify`, …). This lets calls outside the pipeline count towards daily caps; stats report each purpose as its own stage family.
 
 **Config**: a new role `chat` in `roles` (backend `claude`, fallback `codex`), so `candidates()`, caps and fallback work unchanged. `chat: {history_turns: 6, history_max_chars: 12000, timeout_s: 300}`; this is a project key.

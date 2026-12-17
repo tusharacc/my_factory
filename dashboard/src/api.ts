@@ -329,6 +329,8 @@ export interface ChatMessage {
   backend: string | null;
   model: string | null;
   commit: string | null;
+  /** Commits GitHub's default branch had that the local one (which the answer read) lacked. */
+  behind: number | null;
   seconds: number | null;
   created_at: string;
   issues: ChatIssue[];
