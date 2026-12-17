@@ -105,6 +105,10 @@ def register_chat(app: typer.Typer) -> None:
                 if text:
                     _ask(service, cid, text)
         finally:
+            if service.recording:
+                console.print("[dim]saving to memory…[/dim]")
+                if not service.wait_memory():
+                    console.print("[yellow]memory: not saved in time[/yellow]")
             service.stop(proj_id, cfg)
 
 
