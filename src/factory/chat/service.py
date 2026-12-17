@@ -13,6 +13,7 @@ import fcntl
 import os
 import secrets
 import threading
+import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
@@ -225,6 +226,7 @@ class ChatService:
     memory_async: bool = True  # record memory after the answer in a background thread
     memory_timeout_s: float = 10.0  # a provider's prepare() longer than this is skipped
     _timers: dict[str, threading.Timer] = field(default_factory=dict, init=False, repr=False)
+    _recording: list[threading.Thread] = field(default_factory=list, init=False, repr=False)
 
     def ask(self, chat_id: str, text: str) -> dict[str, Any]:
         """Store the question, get the answer (or an error message) and return it."""
@@ -362,9 +364,24 @@ class ChatService:
                     self.on_line(f"memory: {provider.name} couldn't record: {exc}")
 
         if self.memory_async:
-            threading.Thread(target=run, name=f"memory-{ctx.project_id}", daemon=True).start()
+            thread = threading.Thread(target=run, name=f"memory-{ctx.project_id}", daemon=True)
+            self._recording = [t for t in self._recording if t.is_alive()] + [thread]
+            thread.start()
         else:
             run()
+
+    def wait_memory(self, timeout_s: float = 600) -> bool:
+        """Wait for answers still being recorded (a CLI process must not exit before);
+        False if some didn't finish in time."""
+        deadline = time.monotonic() + timeout_s
+        for thread in self._recording:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        self._recording = [t for t in self._recording if t.is_alive()]
+        return not self._recording
+
+    @property
+    def recording(self) -> bool:
+        return any(t.is_alive() for t in self._recording)
 
     # ------------------------------------------------------------ helpers
 

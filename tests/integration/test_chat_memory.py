@@ -300,7 +300,9 @@ def test_an_unknown_provider_names_the_known_ones(
 ) -> None:
     (local_repo / ".factory.yaml").write_text("chat: {memory: {provider: hindsite}}\n")
     cfg = load_config(home, local_repo)
-    with pytest.raises(ConfigError, match=r"chat\.memory\.provider: unknown .*folder, none"):
+    with pytest.raises(
+        ConfigError, match=r"chat\.memory\.provider: unknown .*folder, hindsight, none"
+    ):
         provider_for(cfg)
 
     fakes = Fakes()

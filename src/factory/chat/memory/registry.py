@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from factory.chat.memory.base import MemoryContext, MemoryProvider
 from factory.chat.memory.providers.folder import FolderMemory
+from factory.chat.memory.providers.hindsight import HindsightMemory
 from factory.chat.memory.providers.none import NoMemory
 from factory.containers.docker import Docker
 from factory.core.config import ConfigError, FactoryConfig
@@ -17,6 +18,7 @@ from factory.core.paths import FactoryPaths
 PROVIDERS: dict[str, type[MemoryProvider]] = {
     "none": NoMemory,
     "folder": FolderMemory,
+    "hindsight": HindsightMemory,
 }
 
 

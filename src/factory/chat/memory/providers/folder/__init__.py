@@ -24,7 +24,7 @@ from factory.chat.memory.base import (
     MemoryView,
     Mount,
 )
-from factory.redact import redact
+from factory.chat.memory.scrub import known_secrets, scrub
 
 INSIDE = Path("/memory")
 README = """# Memory index
@@ -35,7 +35,6 @@ One line per file: what it holds. Read this first; keep it current.
 """
 MAX_FILES = 200
 MAX_VIEW_BYTES = 256 * 1024  # per file, shown in the dashboard
-SECRET_ENV = ("GH_TOKEN", "GITHUB_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY")
 
 
 class Options(BaseModel):
@@ -75,12 +74,10 @@ class FolderMemory:
 
     def record(self, ctx: MemoryContext, question: str, answer: str) -> None:
         """The agent has written what it wanted; make sure no secret stayed in it."""
-        known = _known_secrets(ctx)
+        known = known_secrets(ctx.paths)
         for path in self._files(self.root(ctx)):
             text = path.read_text(encoding="utf-8", errors="replace")
-            clean = redact(text)
-            for value in known:
-                clean = clean.replace(value, "[REDACTED]")
+            clean = scrub(text, ctx.paths, known)
             if clean != text:
                 path.write_text(clean, encoding="utf-8")
 
@@ -148,13 +145,3 @@ def _render(**context: object) -> str:
     template = (files(__package__) / "prompt.md").read_text(encoding="utf-8")
     env = Environment(undefined=StrictUndefined, keep_trailing_newline=True, autoescape=False)
     return env.from_string(template).render(**context)
-
-
-def _known_secrets(ctx: MemoryContext) -> list[str]:
-    """Credential values the factory holds: stored logins and keys in the environment."""
-    values = [os.environ.get(k, "") for k in SECRET_ENV]
-    if ctx.paths.secrets.is_dir():
-        for f in ctx.paths.secrets.iterdir():
-            if f.is_file():
-                values.append(f.read_text(encoding="utf-8", errors="replace").strip())
-    return sorted({v for v in values if len(v) >= 12}, key=len, reverse=True)

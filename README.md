@@ -118,7 +118,9 @@ network: { mode: restricted, allow: [registry.npmjs.org] }
 chat: { memory: { provider: folder } }   # chat remembers across conversations (default: none)
 ```
 
-**Chat memory** (`chat.memory`, design §21): `none` (default) or `folder`. With `folder`, the chat agent keeps its own notes for the project in `~/.factory/chat/<project>/memory` (mounted at `/memory`; the code stays read-only), reads them before answering, and updates them afterwards; secrets are scrubbed after each answer. See, edit or clear them in the Chat tab's Memory entry or with `factory memory`. Providers are plug-ins: `src/factory/chat/memory/providers/<name>/` plus one line in `registry.py`.
+**Chat memory** (`chat.memory`, design §21): `none` (default), `folder` or `hindsight`. With `folder`, the chat agent keeps its own notes for the project in `~/.factory/chat/<project>/memory` (mounted at `/memory`; the code stays read-only), reads them before answering, and updates them afterwards; secrets are scrubbed after each answer. See, edit or clear them in the Chat tab's Memory entry or with `factory memory`. Providers are plug-ins: `src/factory/chat/memory/providers/<name>/` plus one line in `registry.py`.
+
+With `hindsight`, the factory decides what is remembered: after each answer the exchange goes to [Hindsight](https://hindsight.ai) (1.3.2, pinned), which extracts facts with your **local Ollama** model (default `qwen2.5:14b-instruct`; nothing leaves the Mac; about a minute per exchange, in the background), and before each answer the relevant facts are recalled into the prompt. It runs only in its own container, `factory-hindsight`, started on the first question (the answer then says "Hindsight is starting") and stopped after an hour unused; data in the `factory-hindsight-data` volume, one bank per project. API on 127.0.0.1:4688, Hindsight's UI (browse and correct facts) on http://127.0.0.1:4689. Options (best in `~/.factory/config.yaml`: there is one container for the machine): `llm: {model, base_url, num_ctx}`, `budget`, `max_tokens`, `port`, `ui_port`, `idle_minutes`, `url` (use a Hindsight you run yourself). Stop it any time with `docker stop factory-hindsight`.
 
 ## Development
 
@@ -181,4 +183,4 @@ Dry-run the CLI without LLMs: `FACTORY_FAKE_SCRIPT=script.yaml factory run …` 
 | **M5** ✅ | GitHub issue intake, comments/answers, `/factory` Claude Code skill, restricted network |
 | **M6** ✅ | Learning (lessons + project memory), stats (`factory stats`, Stats page), `local` code-assistant backend (live once code-assistant #13 lands), launchd service |
 | **M7** ✅ | Project chat (`factory chat`, Chat tab), project page, extensions (`factory ext`) with Archify architecture views; issue-first work (chat answers → GitHub issues, `factory issue`) |
-| **M8** 🚧 | Chat memory: provider plug-ins (`none`, `folder` ✅; Hindsight next), Memory panel, `factory memory` |
+| **M8** 🚧 | Chat memory: provider plug-ins (`none`, `folder`, `hindsight` with local Ollama ✅; eval next), Memory panel, `factory memory` |
