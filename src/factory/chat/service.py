@@ -152,16 +152,42 @@ def chat_view(c: Chat, *, with_messages: bool = False) -> dict[str, Any]:
     return out
 
 
-def history(messages: list[ChatMessage], turns: int, max_chars: int) -> list[dict[str, str]]:
-    """The newest ``turns`` question/answer pairs that fit in ``max_chars``, oldest first."""
-    picked: list[dict[str, str]] = []
+TRIMMED = "\n\n(trimmed: the rest of this answer is left out)"
+
+
+def history(
+    messages: list[ChatMessage],
+    turns: int,
+    max_chars: int,
+    user_chars: int = 8000,
+    answer_max: int = 4000,
+) -> list[dict[str, str]]:
+    """The earlier conversation to send with a new question, in order (design §21.1).
+
+    The developer's own questions carry the facts they gave (hardware, constraints, decisions)
+    and are short, so they go first: all of them, newest first, within ``user_chars``. Answers
+    are long and can be worked out again from the code, so they fill what is left of
+    ``max_chars``, newest first, only for the last ``turns`` exchanges, each cut to
+    ``answer_max``. Anything that doesn't fit is skipped; older messages are still considered.
+    """
+    convo = [(i, m) for i, m in enumerate(messages) if m.role in ("user", "assistant")]
+    picked: dict[int, str] = {}
     used = 0
-    for m in reversed([m for m in messages if m.role in ("user", "assistant")][-turns * 2 :]):
-        if used + len(m.text) > max_chars:
-            break
-        picked.append({"role": m.role, "text": m.text})
+    for i, m in reversed([(i, m) for i, m in convo if m.role == "user"]):
+        if used + len(m.text) > min(user_chars, max_chars):
+            continue
+        picked[i] = m.text
         used += len(m.text)
-    return list(reversed(picked))
+    answers = [(i, m) for i, m in convo if m.role == "assistant"][-turns:] if turns else []
+    for i, m in reversed(answers):
+        text = m.text
+        if len(text) > answer_max:
+            text = text[: answer_max - len(TRIMMED)].rstrip() + TRIMMED
+        if used + len(text) > max_chars:
+            continue
+        picked[i] = text
+        used += len(text)
+    return [{"role": messages[i].role, "text": picked[i]} for i in sorted(picked)]
 
 
 def render_prompt(**context: Any) -> str:
@@ -205,7 +231,13 @@ class ChatService:
                 if project is None:
                     raise ChatError(f"the project of {chat_id} no longer exists")
                 cfg = self._config(project)
-                past = history(chat.messages, cfg.chat.history_turns, cfg.chat.history_max_chars)
+                past = history(
+                    chat.messages,
+                    cfg.chat.history_turns,
+                    cfg.chat.history_max_chars,
+                    cfg.chat.history_user_chars,
+                    cfg.chat.history_answer_max,
+                )
                 msg = ChatMessage(role="user", text=text)
                 chat.messages.append(msg)
                 if chat.title == DEFAULT_TITLE:

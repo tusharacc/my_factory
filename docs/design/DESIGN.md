@@ -660,7 +660,7 @@ Requirements: US-16, US-17 (REQUIREMENTS §4.10). Decisions: ADR-16..19.
    - the project name, stack and commit;
    - the project memory;
    - the list of requirements documents on the default branch;
-   - the last `history_turns` turns (capped at `history_max_chars`);
+   - the earlier conversation, selected as in §21.1 (every question, then recent answers, within `history_max_chars`);
    - the question.
 
    It asks for a direct answer with `path:line` citations and to say when the code doesn't answer it.
@@ -867,7 +867,7 @@ The chat forgets for two separate reasons, so there are two separate fixes: a be
 
 ### 21.1 Short-term window (AC-19.1)
 
-`chat.service.history()` today takes the last `history_turns` pairs and stops at the first message that doesn't fit `history_max_chars`. Long answers (task drafts of 5–8k characters) therefore push the developer's own details out: in the rpi-home-assistant conversation the LED hardware description fell out after three exchanges. New selection, still pure and deterministic:
+`chat.service.history()` used to take the last `history_turns` pairs and stops at the first message that doesn't fit `history_max_chars`. Long answers (task drafts of 5–8k characters) therefore push the developer's own details out: in the rpi-home-assistant conversation the LED hardware description fell out after three exchanges. New selection, still pure and deterministic:
 
 1. **The developer's questions first.** Every user message of the conversation, newest first, until `history_user_chars` (default 8,000) is used; older ones beyond that are left out.
 2. **Then answers, newest first,** into what's left of `history_max_chars` (default 12,000), only for the last `history_turns` exchanges. An answer longer than the remaining budget is **skipped, not a stop**; answers over `history_answer_max` (default 4,000) are cut to their head with a "(trimmed)" note.
