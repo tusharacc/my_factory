@@ -290,3 +290,52 @@ def base_ref(ws: Workspace, default: str) -> str:
 
 
 _base_ref = base_ref
+
+
+def update_local_branch(repo: Path, branch: str, timeout: int = 60) -> int:
+    """Fast-forward the user's local ``branch`` to ``origin/<branch>``; returns how many
+    commits it moved (0: already up to date). Raises GitError, changing nothing, when it can't.
+
+    Only ever a fast-forward: no merge, no rebase, no force. When ``branch`` isn't checked out
+    only its ref moves (``fetch origin b:b``), so the working tree and current branch stay as
+    they are; when it is, it must have no uncommitted changes to tracked files."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+
+    def run(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", *args], cwd=repo, capture_output=True, text=True, timeout=timeout, env=env
+        )
+
+    if not _has_ref(repo, f"refs/heads/{branch}"):
+        raise GitError(f"there is no local branch {branch!r} in {repo}")
+    before = git("rev-parse", f"refs/heads/{branch}", cwd=repo)
+    checked_out = git("branch", "--show-current", cwd=repo, check=False) == branch
+    if checked_out and git("status", "--porcelain", "--untracked-files=no", cwd=repo, check=False):
+        raise GitError(
+            f"{branch} is checked out in {repo} and has uncommitted changes: commit or "
+            "stash them, then update again (nothing was changed)"
+        )
+    fetched = run("fetch", "--quiet", "--no-tags", "origin", branch)
+    if fetched.returncode != 0:
+        err = (fetched.stderr or fetched.stdout).strip()
+        raise GitError(f"couldn't fetch {branch} from origin: {err or 'git failed'}")
+    remote = git("rev-parse", "FETCH_HEAD", cwd=repo)
+    if run("merge-base", "--is-ancestor", before, remote).returncode != 0:
+        raise GitError(
+            f"your local {branch} has commits GitHub's {branch} doesn't (they have diverged), "
+            f"so it can't simply move forward. Nothing was changed: merge or rebase {branch} "
+            "yourself."
+        )
+    if remote == before:
+        return 0
+    if checked_out:
+        moved = run("merge", "--ff-only", remote)  # updates the working tree too
+    else:
+        moved = run("update-ref", f"refs/heads/{branch}", remote, before)  # only if unchanged
+    if moved.returncode != 0:
+        err = (moved.stderr or moved.stdout).strip()
+        raise GitError(f"couldn't move {branch} forward: {err or 'git failed'}")
+    after = git("rev-parse", f"refs/heads/{branch}", cwd=repo)
+    if after == before:
+        return 0
+    return int(git("rev-list", "--count", f"{before}..{after}", cwd=repo))

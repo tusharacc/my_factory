@@ -16,8 +16,46 @@ const SUGGESTIONS = [
 interface IssueContext {
   project: string;
   github: string | null; // issues need a GitHub repo
+  branch: string;
   chatId: string;
   reload: () => void;
+  latest: number | null; // the newest answer: only it offers to update the local branch
+}
+
+/** Under the newest answer read from a local branch GitHub has moved past: update it here. */
+function Behind({ m, ctx }: { m: ChatMessage; ctx: IssueContext }) {
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const n = m.behind ?? 0;
+  const update = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const out = await api.post<{ branch: string; moved: number }>(`/projects/${ctx.project}/update-local`);
+      setDone(out.moved > 0
+        ? `Your local ${out.branch} now has GitHub's ${out.moved} newer commit${out.moved > 1 ? "s" : ""}. Ask again to include them.`
+        : `Your local ${out.branch} is already up to date with GitHub. Ask again to include its changes.`);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (done) return <p className="chat-behind is-done" role="status">{done}</p>;
+  return (
+    <div className="chat-behind" role="note">
+      <p>
+        Read from your local <code>{ctx.branch}</code>, which is {n} commit{n > 1 ? "s" : ""} behind
+        GitHub: newer work isn't in this answer.
+      </p>
+      <button className="button is-small" disabled={busy} onClick={update}
+        title={`Moves your local ${ctx.branch} forward to GitHub's. Only a fast-forward: no merge; your current branch and files are not changed.`}>
+        {busy ? "Updating…" : `Update local ${ctx.branch}`}
+      </button>
+      {error && <p className="form-error" role="alert">{error}</p>}
+    </div>
+  );
 }
 
 function Message({ m, ctx }: { m: ChatMessage; ctx: IssueContext }) {
@@ -57,13 +95,7 @@ function Message({ m, ctx }: { m: ChatMessage; ctx: IssueContext }) {
           <button className="link-button" onClick={() => setDraft(m.text)}>Make an issue from this answer</button>
         )}
       </p>
-      {m.behind != null && m.behind > 0 && (
-        <p className="chat-behind" role="note">
-          Read from your local branch, which is {m.behind} commit{m.behind > 1 ? "s" : ""} behind
-          GitHub: newer work isn't in this answer. Pull (<code>git pull</code> in the project) and ask
-          again to include it.
-        </p>
-      )}
+      {m.behind != null && m.behind > 0 && m.id === ctx.latest && <Behind m={m} ctx={ctx} />}
       {draft !== null && (
         <IssueDraft chatId={ctx.chatId} messageId={m.id} text={draft}
           onCancel={() => setDraft(null)} onDone={() => { setDraft(null); ctx.reload(); }} />
@@ -73,10 +105,11 @@ function Message({ m, ctx }: { m: ChatMessage; ctx: IssueContext }) {
   );
 }
 
-function Thread({ chatId, project, github, onChanged }: {
+function Thread({ chatId, project, github, branch, onChanged }: {
   chatId: string;
   project: string;
   github: string | null;
+  branch: string;
   onChanged: (gone?: boolean) => void;
 }) {
   const [chat, setChat] = useState<Chat | null>(null);
@@ -166,6 +199,7 @@ function Thread({ chatId, project, github, onChanged }: {
 
   const last = messages.at(-1);
   const echoed = last?.role === "user" && last.text === sending;
+  const latest = [...messages].reverse().find((m) => m.role !== "user")?.id ?? null;
   const shown = sending && !echoed
     ? [...messages, { id: -1, role: "user", text: sending } as ChatMessage]
     : messages;
@@ -210,7 +244,7 @@ function Thread({ chatId, project, github, onChanged }: {
             </div>
           </li>
         )}
-        {shown.map((m) => <Message key={m.id} m={m} ctx={{ project, github, chatId, reload: load }} />)}
+        {shown.map((m) => <Message key={m.id} m={m} ctx={{ project, github, branch, chatId, reload: load, latest }} />)}
         {pending && (
           <li className="chat-msg is-writing" role="status">
             <span className="pulse" aria-hidden="true" />
@@ -230,9 +264,10 @@ function Thread({ chatId, project, github, onChanged }: {
   );
 }
 
-export function ChatPanel({ project, github, selected }: {
+export function ChatPanel({ project, github, branch, selected }: {
   project: string;
   github: string | null;
+  branch: string;
   selected: string | null;
 }) {
   const [chats, setChats] = useState<Chat[] | null>(null);
@@ -284,7 +319,7 @@ export function ChatPanel({ project, github, selected }: {
         {error && <p className="form-error" role="alert">{error}</p>}
       </nav>
       {current ? (
-        <Thread key={current} chatId={current} project={project} github={github} onChanged={(gone?: boolean) => { load(); if (gone) select(null); }} />
+        <Thread key={current} chatId={current} project={project} github={github} branch={branch} onChanged={(gone?: boolean) => { load(); if (gone) select(null); }} />
       ) : (
         <p className="empty">Opening a conversation…</p>
       )}

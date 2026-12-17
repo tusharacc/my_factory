@@ -73,7 +73,13 @@ from factory.core.tasks import (
 from factory.extensions import signing
 from factory.extensions.jobs import ExtJobs
 from factory.git.delivery import GhCli, GitHubClient
-from factory.git.repo import GitError, Workspace, github_slug
+from factory.git.repo import (
+    GitError,
+    Workspace,
+    default_branch,
+    github_slug,
+    update_local_branch,
+)
 from factory.github.backlog import (
     BacklogError,
     file_issue,
@@ -589,6 +595,20 @@ def create_app(
             "task": task,
             "note": note,
         }
+
+    @app.post("/api/projects/{ref}/update-local")
+    def update_local(ref: str, s: Any = S) -> dict[str, Any]:
+        """Fast-forward the user's local default branch to GitHub's (the chat reads the local
+        one). Never merges or forces; refuses, changing nothing, when it can't fast-forward."""
+        proj = _project(s, ref)
+        if not github_slug(proj.remote):
+            raise HTTPException(422, f"{proj.name} has no GitHub remote to update from")
+        branch = proj.default_branch or default_branch(Path(proj.path))
+        try:
+            moved = update_local_branch(Path(proj.path), branch)
+        except GitError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"branch": branch, "moved": moved}
 
     @app.get("/api/projects/{ref}/issues")
     def project_issues(ref: str, s: Any = S) -> list[dict[str, Any]]:

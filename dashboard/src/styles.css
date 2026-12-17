@@ -2511,10 +2511,20 @@ button.gap-uc {
 }
 
 .chat-behind {
+  display: grid;
+  gap: 0.4rem;
+  justify-items: start;
   margin: 0.3rem 0 0;
   padding: 0.35rem 0.6rem;
   font-size: var(--t-s);
   background: var(--attend-soft);
   border-left: 3px solid var(--attend);
   border-radius: 0 var(--r-panel) var(--r-panel) 0;
+}
+.chat-behind p {
+  margin: 0;
+}
+.chat-behind.is-done {
+  background: var(--ok-soft, var(--attend-soft));
+  border-left-color: var(--ok, var(--attend));
 }
