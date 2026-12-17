@@ -35,8 +35,8 @@ from factory.core.db import Database
 from factory.core.models import Chat, ChatIssue, ChatMessage, Invocation, Project
 from factory.core.paths import FactoryPaths
 from factory.core.tasks import emit, title_from
-from factory.git.repo import GitError, default_branch, git
-from factory.git.snapshot import Snapshot, refresh
+from factory.git.repo import GitError, default_branch, git, github_slug
+from factory.git.snapshot import Snapshot, behind_remote, refresh
 from factory.github.backlog import task_for_issue
 from factory.learning import memory as project_memory
 from factory.metering import candidates, over_cap
@@ -113,6 +113,7 @@ def message_view(m: ChatMessage) -> dict[str, Any]:
         "backend": m.backend,
         "model": m.model,
         "commit": m.commit,
+        "behind": m.behind,
         "seconds": m.seconds,
         "created_at": _iso(m.created_at),
         "issues": [issue_view(i) for i in m.issues],
@@ -212,12 +213,14 @@ class ChatService:
                 chat.updated_at = datetime.now(UTC)
                 s.flush()
                 emit(s, None, "chat.message", **self._event(chat, msg))
-                pid, repo = project.id, Path(project.path)
+                pid, repo, remote = project.id, Path(project.path), project.remote
                 branch = project.default_branch or default_branch(repo)
                 stack = list(project.stack.get("languages", []))
                 name = project.name
             try:
                 snap = refresh(self.paths, pid, repo, branch)
+                # the answer reads the local branch; say if GitHub's has moved on (pull to see it)
+                behind = behind_remote(snap, remote) if github_slug(remote) and remote else None
                 prompt = render_prompt(
                     project=name,
                     branch=branch,
@@ -239,7 +242,7 @@ class ChatService:
             except (GitError, DockerError, ImageError, OSError) as exc:
                 return self._reply(chat_id, "error", f"The chat couldn't start: {exc}")
             try:
-                return self._answer(chat_id, pid, cfg, prompt, snap, executor, out)
+                return self._answer(chat_id, pid, cfg, prompt, snap, executor, out, behind)
             finally:
                 if self.idle_stop:
                     self._schedule_stop(runtime, pid, cfg.chat.idle_minutes)
@@ -274,6 +277,7 @@ class ChatService:
         snap: Snapshot,
         executor: Any,
         out: Path,
+        behind: int | None = None,
     ) -> dict[str, Any]:
         problems: list[str] = []
         with self.db.session() as s:
@@ -348,6 +352,7 @@ class ChatService:
                     backend=choice.backend,
                     model=model,
                     commit=snap.commit,
+                    behind=behind,
                     seconds=raw.seconds,
                 )
             detail = error_detail(raw.stderr or raw.stdout)[:200] if raw else ""

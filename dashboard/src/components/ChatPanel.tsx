@@ -57,6 +57,13 @@ function Message({ m, ctx }: { m: ChatMessage; ctx: IssueContext }) {
           <button className="link-button" onClick={() => setDraft(m.text)}>Make an issue from this answer</button>
         )}
       </p>
+      {m.behind != null && m.behind > 0 && (
+        <p className="chat-behind" role="note">
+          Read from your local branch, which is {m.behind} commit{m.behind > 1 ? "s" : ""} behind
+          GitHub: newer work isn't in this answer. Pull (<code>git pull</code> in the project) and ask
+          again to include it.
+        </p>
+      )}
       {draft !== null && (
         <IssueDraft chatId={ctx.chatId} messageId={m.id} text={draft}
           onCancel={() => setDraft(null)} onDone={() => { setDraft(null); ctx.reload(); }} />

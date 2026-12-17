@@ -9,7 +9,9 @@ each use; inside containers it is mounted read-only.
 from __future__ import annotations
 
 import fcntl
+import os
 import shutil
+import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -84,6 +86,30 @@ def refresh(paths: FactoryPaths, project_id: str, repo: Path, branch: str) -> Sn
         git("checkout", "--quiet", "--force", "--detach", commit, cwd=dest)
         git("clean", "-fdxq", cwd=dest)  # nothing written by an earlier reader survives
         return Snapshot(dest, branch, commit)
+
+
+def behind_remote(snap: Snapshot, url: str, timeout: int = 20) -> int | None:
+    """How many commits ``url``'s copy of the snapshot's branch has that the snapshot lacks.
+
+    Checked when the chat answers (no polling): GitHub's branch is fetched into the snapshot
+    (``refs/remotes/github/<branch>``), never into the user's checkout. None when it can't be
+    told: offline, no access, a timeout. Never prompts for credentials."""
+    ref = f"refs/remotes/github/{snap.branch}"
+    try:
+        fetched = subprocess.run(
+            ["git", "fetch", "--quiet", "--no-tags", url, f"+refs/heads/{snap.branch}:{ref}"],
+            cwd=snap.path,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    if fetched.returncode != 0:
+        return None
+    out = git("rev-list", "--count", f"{snap.commit}..{ref}", cwd=snap.path, check=False)
+    return int(out) if out.isdigit() else None
 
 
 def remove(paths: FactoryPaths, project_id: str) -> None:

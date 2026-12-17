@@ -2509,3 +2509,12 @@ button.gap-uc {
 .project-issues .issue-list {
   margin-bottom: 0.4rem;
 }
+
+.chat-behind {
+  margin: 0.3rem 0 0;
+  padding: 0.35rem 0.6rem;
+  font-size: var(--t-s);
+  background: var(--attend-soft);
+  border-left: 3px solid var(--attend);
+  border-radius: 0 var(--r-panel) var(--r-panel) 0;
+}

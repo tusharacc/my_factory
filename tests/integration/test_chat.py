@@ -78,6 +78,47 @@ def test_answer_is_read_from_a_snapshot_of_the_default_branch(
         assert types == ["chat.message", "chat.writing", "chat.message"]
 
 
+def test_answer_flags_when_github_is_ahead_of_the_local_branch(
+    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path, tmp_path: Path
+) -> None:
+    fakes = Fakes()
+    fakes.claude.script["chat"] = [step(message="one"), step(message="two"), step(message="3")]
+    cid = _chat(db, gh_repo)
+    svc = _service(db, home, fakes)
+
+    assert svc.ask(cid, "First?")["behind"] == 0  # in step with GitHub
+
+    # a PR merged on GitHub (here: pushed from another clone); the user hasn't pulled
+    other = tmp_path / "other"
+    sh("git", "clone", "--quiet", "https://github.com/o/r.git", str(other), cwd=tmp_path)
+    for n in (1, 2):
+        (other / f"mqtt{n}.py").write_text("x\n")
+        sh("git", "add", "-A", cwd=other)
+        sh("git", "commit", "--quiet", "-m", f"mqtt {n}", cwd=other)
+    sh("git", "push", "--quiet", "origin", "main", cwd=other)
+    local_head = sh("git", "rev-parse", "HEAD", cwd=gh_repo)
+
+    reply = svc.ask(cid, "Second?")
+
+    assert reply["behind"] == 2
+    assert reply["commit"] == local_head  # still answered from the local branch
+    assert not (gh_repo / "mqtt1.py").exists()  # the checkout is untouched
+    assert sh("git", "rev-parse", "HEAD", cwd=gh_repo) == local_head
+
+    # GitHub unreachable: unknown, not an error
+    gitenv.rename(gitenv.with_name("gone.git"))
+    reply = svc.ask(cid, "Third?")
+    assert reply["role"] == "assistant" and reply["behind"] is None
+
+
+def test_a_local_project_has_no_github_to_compare(
+    db: Database, home: FactoryPaths, local_repo: Path
+) -> None:
+    fakes = Fakes()
+    fakes.claude.script["chat"] = [step(message="one")]
+    assert _service(db, home, fakes).ask(_chat(db, local_repo), "Q?")["behind"] is None
+
+
 def test_snapshot_follows_new_commits_and_drops_stray_files(
     db: Database, home: FactoryPaths, local_repo: Path
 ) -> None:
