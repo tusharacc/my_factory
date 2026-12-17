@@ -82,7 +82,7 @@ export function ProjectPage({ id, query }: { id: string; query: URLSearchParams 
         ))}
       </div>
       <div className="tab-panel" role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
-        {tab === "chat" && <ChatPanel project={p.id} github={p.github} selected={query.get("chat")} />}
+        {tab === "chat" && <ChatPanel project={p.id} github={p.github} branch={p.default_branch ?? "main"} selected={query.get("chat")} />}
         {tab === "overview" && <Overview p={p} />}
         {tab.startsWith("ext-") && <ExtensionPanel name={tab.slice(4)} project={p.id} />}
       </div>

@@ -18,7 +18,7 @@ from factory.chat.service import ChatService
 from factory.containers.runtime import HostRuntime
 from factory.core.db import Database
 from factory.core.paths import FactoryPaths
-from tests.conftest import FakeGitHub
+from tests.conftest import FakeGitHub, sh
 from tests.integration.test_engine import Fakes, step
 from tests.integration.test_server import Harness
 
@@ -136,3 +136,68 @@ def test_a_crash_becomes_an_error_reply(ch: ChatHarness, local_repo: Path) -> No
         ch.chats._answer = original  # type: ignore[method-assign]
     assert chat["messages"][-1]["role"] == "error"
     assert "kaboom" in chat["messages"][-1]["text"]
+
+
+def _merged_on_github(tmp_path: Path, n: int) -> None:
+    """``n`` commits land on GitHub's main (a merged PR) that the user's checkout lacks."""
+    other = tmp_path / "other"
+    if not other.exists():
+        sh("git", "clone", "--quiet", "https://github.com/o/r.git", str(other), cwd=tmp_path)
+    for k in range(n):
+        (other / f"m{k}-{time.monotonic_ns()}.py").write_text("x\n")
+        sh("git", "add", "-A", cwd=other)
+        sh("git", "commit", "--quiet", "-m", f"merged {k}", cwd=other)
+    sh("git", "push", "--quiet", "origin", "main", cwd=other)
+
+
+def test_update_local_fast_forwards_without_touching_the_checkout(
+    ch: ChatHarness, gh_repo: Path, tmp_path: Path
+) -> None:
+    p = ch.post("/api/projects", {"path": str(gh_repo)}, code=201)
+    url = f"/api/projects/{p['id']}/update-local"
+    assert ch.post(url) == {"branch": "main", "moved": 0}
+
+    # on another branch with uncommitted work: only main's ref moves
+    sh("git", "checkout", "--quiet", "-b", "feature/x", cwd=gh_repo)
+    (gh_repo / "app.py").write_text("work in progress\n")
+    _merged_on_github(tmp_path, 2)
+    assert ch.post(url) == {"branch": "main", "moved": 2}
+    assert sh("git", "branch", "--show-current", cwd=gh_repo) == "feature/x"
+    assert (gh_repo / "app.py").read_text() == "work in progress\n"
+    assert sh("git", "rev-parse", "main", cwd=gh_repo) == sh(
+        "git", "rev-parse", "origin/main", cwd=gh_repo
+    )
+
+    # on main with uncommitted changes: refused, nothing changes
+    sh("git", "stash", "--quiet", cwd=gh_repo)
+    sh("git", "checkout", "--quiet", "main", cwd=gh_repo)
+    _merged_on_github(tmp_path, 1)
+    (gh_repo / "README.md").write_text("edited\n")
+    before = sh("git", "rev-parse", "main", cwd=gh_repo)
+    r = ch.client.post(url)
+    assert r.status_code == 409 and "uncommitted changes" in r.text
+    assert sh("git", "rev-parse", "main", cwd=gh_repo) == before
+
+    # on main, clean: fast-forwards the checkout
+    sh("git", "checkout", "--quiet", "--", "README.md", cwd=gh_repo)
+    assert ch.post(url) == {"branch": "main", "moved": 1}
+    assert sh("git", "status", "--porcelain", "--untracked-files=no", cwd=gh_repo) == ""
+
+    # diverged: refused, nothing changes
+    (gh_repo / "local.py").write_text("x\n")
+    sh("git", "add", "-A", cwd=gh_repo)
+    sh("git", "commit", "--quiet", "-m", "local only", cwd=gh_repo)
+    _merged_on_github(tmp_path, 1)
+    before = sh("git", "rev-parse", "main", cwd=gh_repo)
+    r = ch.client.post(url)
+    assert r.status_code == 409 and "diverged" in r.text
+    assert sh("git", "rev-parse", "main", cwd=gh_repo) == before
+    sh("git", "checkout", "--quiet", "-b", "elsewhere", cwd=gh_repo)
+    r = ch.client.post(url)  # the same through the ref-only path
+    assert r.status_code == 409 and "diverged" in r.text
+
+
+def test_update_local_needs_github(ch: ChatHarness, local_repo: Path) -> None:
+    p = ch.post("/api/projects", {"path": str(local_repo)}, code=201)
+    r = ch.client.post(f"/api/projects/{p['id']}/update-local")
+    assert r.status_code == 422 and "no GitHub remote" in r.text
