@@ -273,3 +273,35 @@ def test_gemini_missing_auth_method_is_auth_error() -> None:
 
     res = ExecResult(41, "", "Please set an Auth method in your settings.json", 1.0)
     assert GeminiBackend().classify(res) is ErrorKind.AUTH
+
+
+class TestWritableDirs:
+    """Design §21.3: a read-only agent may still write its memory folder, and only that."""
+
+    def test_claude_gets_write_tools_and_the_folder(self, tmp_path: Path) -> None:
+        mem = tmp_path / "memory"
+        argv = ClaudeBackend().command(req(tmp_path, writes=False, writable_dirs=[mem]))
+        assert [argv[i + 1] for i, a in enumerate(argv) if a == "--add-dir"] == [
+            str(tmp_path / "out"),
+            str(mem),
+        ]
+        assert "Write" in argv[argv.index("--allowedTools") + 1]
+        sandboxed = ClaudeBackend().command(
+            req(tmp_path, writes=False, writable_dirs=[mem], sandboxed=True)
+        )
+        assert str(mem) in sandboxed  # file tools only reach listed folders, even in a container
+
+    def test_codex_writes_the_folder_only(self, tmp_path: Path) -> None:
+        mem = tmp_path / "memory"
+        argv = CodexBackend().command(req(tmp_path, writes=False, writable_dirs=[mem]))
+        assert argv[argv.index("-s") + 1] == "workspace-write"
+        assert argv[argv.index("--add-dir") + 1] == str(mem)
+
+    def test_gemini_includes_the_folder(self, tmp_path: Path) -> None:
+        mem = tmp_path / "memory"
+        argv = GeminiBackend().command(req(tmp_path, writes=False, writable_dirs=[mem]))
+        assert argv[argv.index("--approval-mode") + 1] == "auto_edit"
+        assert argv[argv.index("--include-directories") + 1] == str(mem)
+        plain = GeminiBackend().command(req(tmp_path, writes=False))
+        assert plain[plain.index("--approval-mode") + 1] == "default"
+        assert "--include-directories" not in plain

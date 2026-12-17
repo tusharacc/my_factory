@@ -60,3 +60,69 @@ def test_unknown_conversation_fails(scripted: None) -> None:
 def test_no_conversations_yet(scripted: None, local_repo: Path) -> None:
     r = runner.invoke(app, ["chat", "--project", str(local_repo), "--list"])
     assert "No conversations yet" in r.output
+
+
+def test_memory_show_and_clear(
+    home: FactoryPaths, local_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Design §21.5: `factory memory show|clear`."""
+    home.home.mkdir(parents=True, exist_ok=True)
+    home.config_file.write_text("runtime: {mode: host}\n")
+    monkeypatch.chdir(local_repo)
+    r = runner.invoke(app, ["memory", "show"])
+    assert r.exit_code == 0, r.output
+    assert "No memory (none)" in r.output and "provider" in r.output
+
+    (local_repo / ".factory.yaml").write_text("chat: {memory: {provider: folder}}\n")
+    r = runner.invoke(app, ["memory", "show"])
+    assert r.exit_code == 0 and "nothing remembered yet" in r.output
+    pid = next((home.home / "chat").iterdir(), None) if (home.home / "chat").exists() else None
+    assert pid is None  # showing never creates the folder
+
+    from factory.chat.memory.registry import open_memory
+    from factory.core.config import load_config
+    from factory.core.db import Database
+
+    with Database(home.db_file).session() as s:
+        from factory.core.projects import find_by_path
+
+        project = find_by_path(s, local_repo)
+        assert project is not None
+        project_id, name = project.id, project.name
+    provider, ctx = open_memory(
+        home, load_config(home, local_repo), project_id, name, container=False
+    )
+    provider.write(ctx, "hardware.md", "64x32 panel\n")
+
+    r = runner.invoke(app, ["memory", "show"])
+    assert "hardware.md" in r.output
+    r = runner.invoke(app, ["memory", "show", "--file", "hardware.md"])
+    assert r.output.strip() == "64x32 panel"
+    r = runner.invoke(app, ["memory", "clear"], input="n\n")
+    assert r.exit_code == 1 and provider.view(ctx).files
+    r = runner.invoke(app, ["memory", "clear", "--yes"])
+    assert r.exit_code == 0 and "Cleared" in r.output
+    assert provider.view(ctx).files == []
+
+
+def test_memory_cli_errors(home: FactoryPaths, local_repo: Path) -> None:
+    home.home.mkdir(parents=True, exist_ok=True)
+    home.config_file.write_text("runtime: {mode: host}\n")
+    r = runner.invoke(app, ["memory", "show", "no-such-project"])
+    assert r.exit_code == 1 and "no-such-project" in r.output
+    (local_repo / ".factory.yaml").write_text("chat: {memory: {provider: folder}}\n")
+    r = runner.invoke(app, ["memory", "show", str(local_repo), "--file", "missing.md"])
+    assert r.exit_code == 1 and "no remembered file 'missing.md'" in r.output
+    (local_repo / ".factory.yaml").write_text("chat: {memory: {provider: nope}}\n")
+    r = runner.invoke(app, ["memory", "clear", str(local_repo), "--yes"])
+    assert r.exit_code == 1 and "chat.memory.provider" in r.output
+
+
+def test_chat_shows_what_memory_did(
+    scripted: None, local_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (local_repo / ".factory.yaml").write_text("chat: {memory: {provider: folder}}\n")
+    monkeypatch.chdir(local_repo)
+    r = runner.invoke(app, ["chat", "What does add do?"])
+    assert r.exit_code == 0, r.output
+    assert "— memory folder: 1 file" in r.output

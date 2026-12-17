@@ -37,6 +37,7 @@ factory doctor --deep   # Docker, toolchain image, and a one-word prompt to each
 | `factory service install\|uninstall\|status [--port N]` | Keep the server running in the background (launchd: starts at login, restarts after a crash; logs in `~/.factory/logs/server.log`) |
 | `factory stats [--days N]` | Agent calls, failures, fallbacks and stage durations (also the dashboard's Stats page) |
 | `factory chat ["question"] [-p PROJECT] [--chat ID \| --new \| --list]` | Ask read-only questions about a project's code (its default branch); without a question, an interactive session. Also the Chat tab on each project's page |
+| `factory memory show\|clear [PROJECT] [--file NAME]` | What the chat remembers about a project (when `chat.memory` is on); also the Memory entry in the Chat tab |
 | `factory ext list \| install NAME \| remove NAME [--keep-outputs]` | Optional extensions. `archify` adds an Architecture tab to every project |
 | `factory issue new "<work>" [-p PROJECT] [--size S] [--start]` / `factory issue start N` | Issue-first work: file a GitHub issue (backlog, or started) / pull a backlog issue in. For GitHub projects, `submit`, `/factory` and the dashboard's New task file a started issue too |
 | `factory archify [PROJECT] [--diagram] [-l LANG]` | (Archify extension) code analysis, or an LLM-drawn architecture diagram, of the default branch |
@@ -114,7 +115,10 @@ roles: { implement: { backend: claude } }
 commands: { setup: "npm ci", test: "npm test" }
 limits: { container: { memory: 8g } }
 network: { mode: restricted, allow: [registry.npmjs.org] }
+chat: { memory: { provider: folder } }   # chat remembers across conversations (default: none)
 ```
+
+**Chat memory** (`chat.memory`, design §21): `none` (default) or `folder`. With `folder`, the chat agent keeps its own notes for the project in `~/.factory/chat/<project>/memory` (mounted at `/memory`; the code stays read-only), reads them before answering, and updates them afterwards; secrets are scrubbed after each answer. See, edit or clear them in the Chat tab's Memory entry or with `factory memory`. Providers are plug-ins: `src/factory/chat/memory/providers/<name>/` plus one line in `registry.py`.
 
 ## Development
 
@@ -177,3 +181,4 @@ Dry-run the CLI without LLMs: `FACTORY_FAKE_SCRIPT=script.yaml factory run …` 
 | **M5** ✅ | GitHub issue intake, comments/answers, `/factory` Claude Code skill, restricted network |
 | **M6** ✅ | Learning (lessons + project memory), stats (`factory stats`, Stats page), `local` code-assistant backend (live once code-assistant #13 lands), launchd service |
 | **M7** ✅ | Project chat (`factory chat`, Chat tab), project page, extensions (`factory ext`) with Archify architecture views; issue-first work (chat answers → GitHub issues, `factory issue`) |
+| **M8** 🚧 | Chat memory: provider plug-ins (`none`, `folder` ✅; Hindsight next), Memory panel, `factory memory` |

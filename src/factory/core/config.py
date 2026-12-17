@@ -147,6 +147,14 @@ class LearningConfig(_Model):
     memory_max_chars: int = Field(default=8000, ge=1000)
 
 
+class ChatMemoryConfig(_Model):
+    """Long-term chat memory (design §21.2, ADR-20). ``provider`` names one registered in
+    ``factory.chat.memory.registry``; ``options`` is validated by that provider."""
+
+    provider: str = "none"
+    options: dict[str, Any] = {}
+
+
 class ChatConfig(_Model):
     """Project chat (design §19.2)."""
 
@@ -160,6 +168,7 @@ class ChatConfig(_Model):
     history_answer_max: int = Field(default=4000, ge=500)
     timeout_s: int = Field(default=300, ge=30, le=3600)
     idle_minutes: int = Field(default=15, ge=1)  # stop the chat container after this
+    memory: ChatMemoryConfig = ChatMemoryConfig()
 
 
 class ExtensionConfig(_Model):

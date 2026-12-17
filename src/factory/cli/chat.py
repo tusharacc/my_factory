@@ -7,6 +7,7 @@ from typing import Annotated, Any
 import typer
 from rich.console import Console
 from rich.markdown import Markdown
+from rich.markup import escape
 from rich.table import Table
 
 from factory.chat.service import (
@@ -32,6 +33,8 @@ def _show(reply: dict[str, Any]) -> None:
             f"[dim]— {reply['backend']} · {reply['seconds'] or 0:.0f}s · "
             f"{(reply['commit'] or '')[:12]}[/dim]"
         )
+        if reply.get("memory"):
+            console.print(f"[dim]— {escape(reply['memory'])}[/dim]")
     else:
         console.print(f"[red]{reply['text']}[/red]")
 

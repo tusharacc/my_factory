@@ -37,6 +37,8 @@ class ClaudeBackend(Backend):
 
     def command(self, req: AgentRequest) -> list[str]:
         argv = ["claude", "-p", "--output-format", "json", "--add-dir", str(req.out_dir)]
+        for d in req.writable_dirs:  # file tools only reach listed folders, in any mode
+            argv += ["--add-dir", str(d)]
         if req.sandboxed:
             # Inside a task container (non-root, no docker socket, limits) every stage may act
             # freely: review/verify must run tests; the engine reverts read-only stages' writes.
@@ -45,7 +47,7 @@ class ClaudeBackend(Backend):
             # Host: reads plus the project's own test/lint/setup commands; edits only when the
             # stage writes code.
             tools = list(_READ_TOOLS) + [f"Bash({c}:*)" for c in req.allowed_commands]
-            if req.writes_code:
+            if req.writes_code or req.writable_dirs:
                 tools += _WRITE_TOOLS
             argv += ["--permission-mode", "acceptEdits", "--allowedTools", ",".join(tools)]
         argv += [
@@ -101,7 +103,10 @@ class CodexBackend(Backend):
             # container is the sandbox, and the engine reverts writes from read-only stages.
             argv.append("--dangerously-bypass-approvals-and-sandbox")
         else:
-            argv += ["-s", "workspace-write" if req.writes_code else "read-only"]
+            writes = req.writes_code or bool(req.writable_dirs)
+            argv += ["-s", "workspace-write" if writes else "read-only"]
+            for d in req.writable_dirs:
+                argv += ["--add-dir", str(d)]
         if req.model:
             argv += ["-m", req.model]
         for img in req.images:
@@ -131,10 +136,14 @@ class GeminiBackend(Backend):
             "--output-format",
             "json",
             "--approval-mode",
-            "yolo" if req.sandboxed else ("auto_edit" if req.writes_code else "default"),
+            "yolo"
+            if req.sandboxed
+            else ("auto_edit" if req.writes_code or req.writable_dirs else "default"),
             "-p",
             "Follow the instructions given on standard input.",
         ]
+        for d in req.writable_dirs:  # file tools only reach the workspace's folders
+            argv += ["--include-directories", str(d)]
         if req.model:
             argv += ["-m", req.model]
         return argv

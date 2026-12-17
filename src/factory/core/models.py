@@ -208,6 +208,7 @@ class ChatMessage(Base):
     commit: Mapped[str | None] = mapped_column(String(40))  # what the answer was read from
     # commits GitHub's default branch had that the answer's local branch lacked (None: unknown)
     behind: Mapped[int | None]
+    memory: Mapped[str | None]  # what long-term memory did: "memory: 4 facts" or why not
     seconds: Mapped[float | None]
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 

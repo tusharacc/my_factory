@@ -61,7 +61,7 @@ def test_db_status_before_and_after_upgrade(home: FactoryPaths) -> None:
     assert "factory init" in before.output
     up = runner.invoke(app, ["db", "upgrade"])
     assert up.exit_code == 0, up.output
-    assert "0006" in up.output
+    assert "0007" in up.output
     after = runner.invoke(app, ["db", "status"])
     assert after.exit_code == 0
     assert "up to date" in after.output
