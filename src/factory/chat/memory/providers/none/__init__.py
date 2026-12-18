@@ -30,5 +30,8 @@ class NoMemory:
     def clear(self, ctx: MemoryContext) -> None:
         pass
 
+    def settle(self, ctx: MemoryContext, timeout_s: float) -> str:
+        return ""  # nothing runs after an answer: what was written is there
+
     def write(self, ctx: MemoryContext, name: str, text: str) -> None:
         raise MemoryError("there is no memory to edit: chat.memory.provider is 'none'")

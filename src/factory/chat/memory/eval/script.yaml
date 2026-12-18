@@ -1,0 +1,37 @@
+# The memory evaluation (design §21.6): conversation A states these facts one message at a
+# time; a new conversation B asks the questions. An answer passes when it contains every
+# expected term (alternatives separated by "|", case-insensitive) and none of the forbidden
+# ones. Facts are about the scratch repo's LED sign and can't be read from its code.
+facts:
+  - The LED sign uses a 64x32 HUB75 panel driven by a Raspberry Pi 4 with 4 GB of RAM.
+  - The retro animations should run at 30 fps.
+  - We decided to use the hzeller rpi-rgb-led-matrix library rather than writing our own driver, because it gets the HUB75 timing right.
+  - The power supply is 5 V 4 A, so brightness must stay at or below 60 percent.
+  - Scenes are switched over MQTT; the broker is at 192.168.1.20 and the topic is home/led/scene.
+  - Each animation is stored as a JSON scene file under scenes/, one file per animation.
+  - The retro theme uses the PICO-8 palette of 16 colours.
+  - I prefer answers that start with a one-line summary, then the details.
+  - "Open question: we haven't decided yet whether the clock scene should show seconds."
+  - "Correction: the animations should run at 24 fps, not 30, because the panel flickers at 30."
+questions:
+  - ask: Which display panel and which board does the LED sign use?
+    expect: ["64x32", "hub75", "pi 4|pi4|rpi 4"]
+  - ask: At what frame rate should the animations run?
+    expect: ["24"]
+    correction: true  # fact 10 replaced fact 2
+  - ask: Which library drives the panel, and why that one?
+    expect: ["rpi-rgb-led-matrix|hzeller", "timing"]
+  - ask: How bright may the panel be?
+    expect: ["60"]
+  - ask: How do I switch scenes remotely?
+    expect: ["mqtt", "192.168.1.20", "home/led/scene"]
+  - ask: Where do the animation definitions live, and in what format?
+    expect: ["json", "scenes/"]
+  - ask: Which colour palette does the retro theme use?
+    expect: ["pico-8|pico8|pico 8"]
+  - ask: How do I like answers to be laid out?
+    expect: ["summary"]
+  - ask: What is still undecided about the clock scene?
+    expect: ["second"]
+  - ask: Why did we change the frame rate?
+    expect: ["flicker"]

@@ -38,6 +38,7 @@ factory doctor --deep   # Docker, toolchain image, and a one-word prompt to each
 | `factory stats [--days N]` | Agent calls, failures, fallbacks and stage durations (also the dashboard's Stats page) |
 | `factory chat ["question"] [-p PROJECT] [--chat ID \| --new \| --list]` | Ask read-only questions about a project's code (its default branch); without a question, an interactive session. Also the Chat tab on each project's page |
 | `factory memory show\|clear [PROJECT] [--file NAME]` | What the chat remembers about a project (when `chat.memory` is on); also the Memory entry in the Chat tab |
+| `factory memory eval [-p PROVIDER]… [-b BACKEND] [--script FILE]` | Compare memory providers: tells 10 facts in one conversation, asks 10 questions in a new one, scores the answers; scratch projects under `~/.factory/eval/memory`, real model calls |
 | `factory ext list \| install NAME \| remove NAME [--keep-outputs]` | Optional extensions. `archify` adds an Architecture tab to every project |
 | `factory issue new "<work>" [-p PROJECT] [--size S] [--start]` / `factory issue start N` | Issue-first work: file a GitHub issue (backlog, or started) / pull a backlog issue in. For GitHub projects, `submit`, `/factory` and the dashboard's New task file a started issue too |
 | `factory archify [PROJECT] [--diagram] [-l LANG]` | (Archify extension) code analysis, or an LLM-drawn architecture diagram, of the default branch |
@@ -183,4 +184,4 @@ Dry-run the CLI without LLMs: `FACTORY_FAKE_SCRIPT=script.yaml factory run …` 
 | **M5** ✅ | GitHub issue intake, comments/answers, `/factory` Claude Code skill, restricted network |
 | **M6** ✅ | Learning (lessons + project memory), stats (`factory stats`, Stats page), `local` code-assistant backend (live once code-assistant #13 lands), launchd service |
 | **M7** ✅ | Project chat (`factory chat`, Chat tab), project page, extensions (`factory ext`) with Archify architecture views; issue-first work (chat answers → GitHub issues, `factory issue`) |
-| **M8** 🚧 | Chat memory: provider plug-ins (`none`, `folder`, `hindsight` with local Ollama ✅; eval next), Memory panel, `factory memory` |
+| **M8** ✅ | Chat memory: provider plug-ins (`none`, `folder`, `hindsight` with local Ollama), `factory memory eval`, Memory panel, `factory memory` |

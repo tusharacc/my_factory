@@ -18,6 +18,7 @@ _lock = threading.Lock()
 _starting: threading.Thread | None = None
 _error: str = ""
 _timer: threading.Timer | None = None
+_checked = False
 
 
 def env(options: Any) -> dict[str, str]:
@@ -28,6 +29,11 @@ def env(options: Any) -> dict[str, str]:
         "HINDSIGHT_API_LLM_BASE_URL": llm.base_url,
         "HINDSIGHT_API_RETAIN_MAX_COMPLETION_TOKENS": str(llm.max_completion_tokens),
         "HINDSIGHT_API_WORKER_ID": "factory",
+        "HINDSIGHT_API_LLM_MAX_CONCURRENT": str(llm.max_concurrent),
+        "HINDSIGHT_API_CONSOLIDATION_LLM_MAX_CONCURRENT": str(llm.max_concurrent),
+        "HINDSIGHT_API_LLM_TIMEOUT": str(llm.timeout_s),
+        "HINDSIGHT_API_WORKER_MAX_SLOTS": str(options.worker_slots),
+        "HINDSIGHT_API_ENABLE_OBSERVATIONS": "true" if options.observations else "false",
     }
     if llm.provider == "ollama":
         out["HINDSIGHT_API_LLM_OLLAMA_NUM_CTX"] = str(llm.num_ctx)
@@ -63,6 +69,17 @@ def start(docker: Docker, options: Any) -> None:
         docker.create(args)
     if docker.container_state(NAME) != "running":
         docker.start(NAME)
+
+
+def outdated_once(docker: Docker, options: Any) -> bool:
+    """Once per process: does the running container carry other settings than these?"""
+    global _checked
+    with _lock:
+        if _checked:
+            return False
+        _checked = True
+    label = docker.container_label(NAME, "factory.config")
+    return label is not None and label != create_args(options)[1]
 
 
 def start_in_background(docker: Docker, options: Any) -> None:
@@ -111,8 +128,8 @@ def touch(docker: Docker, idle_minutes: int) -> None:
 
 def reset() -> None:
     """Forget the state (tests)."""
-    global _starting, _error, _timer
+    global _starting, _error, _timer, _checked
     with _lock:
         if _timer is not None:
             _timer.cancel()
-        _starting, _error, _timer = None, "", None
+        _starting, _error, _timer, _checked = None, "", None, False
