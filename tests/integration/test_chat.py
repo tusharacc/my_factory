@@ -161,15 +161,18 @@ def test_history_is_capped(db: Database, home: FactoryPaths, local_repo: Path) -
     sh("git", "add", "-A", cwd=local_repo)
     sh("git", "commit", "--quiet", "-m", "cfg", cwd=local_repo)
     fakes = Fakes()
-    fakes.claude.script["chat"] = [step(message="a1"), step(message="a2"), step(message="a3")]
+    # answers that can't occur by chance (the prompt holds a commit hash, paths…)
+    answers = ["answer-number-one", "answer-number-two", "answer-number-three"]
+    fakes.claude.script["chat"] = [step(message=a) for a in answers]
     cid = _chat(db, local_repo)
     svc = _service(db, home, fakes)
     for q in ("q-one", "q-two", "q-three"):
         svc.ask(cid, q)
 
     prompt = fakes.claude.calls[2].prompt
-    assert "q-two" in prompt and "a2" in prompt
-    assert "q-one" in prompt and "a1" not in prompt  # questions are kept, older answers not
+    assert "q-two" in prompt and answers[1] in prompt
+    # questions are kept, older answers not
+    assert "q-one" in prompt and answers[0] not in prompt
 
 
 def test_failing_backend_falls_back(db: Database, home: FactoryPaths, local_repo: Path) -> None:
