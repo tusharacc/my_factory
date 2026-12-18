@@ -82,8 +82,33 @@ class HindsightClient:
         total = box.get("total", data.get("total"))
         return facts, int(total) if isinstance(total, int) else len(facts)
 
+    def pending(self, bank: str) -> int:
+        """Retains not yet done (fact extraction queued or running)."""
+        n = 0
+        for status in ("pending", "processing"):
+            data = self._call(
+                "GET",
+                f"{self._bank(bank)}/operations",
+                params={"status": status, "type": "retain", "limit": 1},
+            )
+            n += int(data.get("total") or 0)
+        return n
+
+    def failed(self, bank: str) -> int:
+        """Retains whose fact extraction failed (kept by Hindsight with the error)."""
+        data = self._call(
+            "GET",
+            f"{self._bank(bank)}/operations",
+            params={"status": "failed", "type": "retain", "limit": 1},
+        )
+        return int(data.get("total") or 0)
+
     def clear(self, bank: str) -> None:
         self._call("DELETE", f"{self._bank(bank)}/memories")
+
+    def delete_bank(self, bank: str) -> None:
+        """Everything in the bank, queued operations included; recreated on the next retain."""
+        self._call("DELETE", self._bank(bank))
 
     # ------------------------------------------------------------------ helpers
 

@@ -26,7 +26,7 @@ def req(tmp_path: Path, writes: bool = True, **kw: object) -> AgentRequest:
 class TestClaude:
     def test_write_role_command(self, tmp_path: Path) -> None:
         argv = ClaudeBackend().command(req(tmp_path, allowed_commands=["npm test"], model="opus"))
-        assert argv[:2] == ["claude", "-p"]
+        assert argv[:4] == ["env", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "claude", "-p"]
         assert "--dangerously-skip-permissions" not in argv  # host mode keeps guard rails
         # user hooks/plugins and personal MCP servers stay out of agent sessions
         assert argv[argv.index("--setting-sources") + 1] == "project,local"

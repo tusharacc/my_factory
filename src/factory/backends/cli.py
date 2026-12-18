@@ -31,12 +31,17 @@ _READ_TOOLS = [
 ]
 _WRITE_TOOLS = ["Edit", "MultiEdit", "Write"]
 
+NO_AUTO_MEMORY = ["env", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"]
+
 
 class ClaudeBackend(Backend):
     name = "claude"
 
     def command(self, req: AgentRequest) -> list[str]:
-        argv = ["claude", "-p", "--output-format", "json", "--add-dir", str(req.out_dir)]
+        # Claude Code's own auto-memory (notes under ~/.claude/projects/<cwd>) is off: memory is
+        # the factory's (chat.memory), and in containers every project shares cwd /workspace
+        argv = [*NO_AUTO_MEMORY, "claude", "-p", "--output-format", "json"]
+        argv += ["--add-dir", str(req.out_dir)]
         for d in req.writable_dirs:  # file tools only reach listed folders, in any mode
             argv += ["--add-dir", str(d)]
         if req.sandboxed:

@@ -947,13 +947,15 @@ Follows Anthropic's memory-tool pattern: the agent has a directory that persists
 
 ### 21.6 Comparing providers (AC-19.8)
 
-`factory memory eval [--provider P …] [--backend B]` runs a fixed script (`chat/memory/eval/script.yaml`: 10 facts in the style of real use, e.g. hardware, a decision, a preference, a later correction, and 10 questions with expected key terms) against a **scratch project**, a tiny generated repo under the factory home, so real projects' memory is untouched:
+`factory memory eval [--provider P …] [--backend B] [--script FILE]` (`chat/memory/eval/`) runs a fixed script (`script.yaml`: 10 facts in the style of real use — hardware, a decision, a constraint, a preference, an open question, a later correction — and 10 questions with expected terms) for each provider (default: all registered):
 
-1. conversation A states the facts, one per message;
-2. a new conversation B asks the questions;
-3. each answer is scored by its expected terms (and the correction must win over the original fact).
+- **Isolation:** each provider gets its own scratch factory home, `~/.factory/eval/memory/<provider>` (database, a generated `led-sign` repo, `config.yaml` = your machine config minus `server`/`github`, with `runtime.mode: host` and the provider; your `chat.memory.options` carry over when they are for that provider). Your projects' database is never opened. Each run wipes the provider's scratch home first and leaves it for inspection; a Hindsight bank is cleared at the start of a run.
+- **Steps:** `settle` (the provider is up: Hindsight is started) → conversation A tells the facts, one per message → `settle` (Hindsight: no `retain` operation pending or processing, `GET …/operations?status=…&type=retain`) → a new conversation B asks the questions.
+- **Score:** an answer passes when it contains every expected term (alternatives `a|b`, case-insensitive, markdown stripped) and no forbidden one. The frame-rate question checks that the correction (fact 10) wins.
+- **Output:** a table per provider — score, answers that used memory, time telling, settling and asking — then the failed questions with the missing terms; all answers in `~/.factory/eval/memory/report-<time>.json`. Token counts aren't recorded for chat calls, so time stands in for cost.
+- **Interface:** `settle(ctx, timeout_s)` is part of `MemoryProvider` (a no-op for `none` and `folder`); the chat itself never waits on it.
 
-The output is a table per provider: score, answers that used memory, time and tokens. Each run uses real model calls, so it only runs when asked, never in tests.
+Real model calls (about 20 per provider): it runs only when asked; tests use an echo backend and fake providers (`tests/integration/test_memory_eval.py`).
 
 ### 21.7 Tests and build order
 

@@ -107,3 +107,9 @@ class MemoryProvider(Protocol):
     def write(self, ctx: MemoryContext, name: str, text: str) -> None:
         """Replace one remembered file (``editable`` providers only)."""
         ...
+
+    def settle(self, ctx: MemoryContext, timeout_s: float) -> str:
+        """Block until the provider is up and everything recorded so far can be recalled
+        (the evaluation needs this; the chat never waits). Returns a note on what was lost
+        ("" if nothing); raises MemoryError on timeout."""
+        ...

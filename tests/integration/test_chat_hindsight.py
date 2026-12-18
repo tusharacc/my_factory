@@ -33,6 +33,8 @@ class FakeHindsight:
         self.up = True
         self.banks: dict[str, list[dict[str, Any]]] = {}
         self.requests: list[tuple[str, str, Any]] = []
+        self.pending = 0  # retains still being extracted
+        self.failed = 0  # retains whose extraction failed
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else None
@@ -50,6 +52,10 @@ class FakeHindsight:
             return httpx.Response(200, json={"bank_id": name})
         if facts is None:
             return httpx.Response(404, json={"detail": "bank not found"})
+        if request.method == "DELETE" and rest == "":
+            del self.banks[name]
+            self.failed = self.pending = 0
+            return httpx.Response(200, json={"success": True})
         if request.method == "POST" and rest == "memories":
             for item in body["items"]:
                 facts.append(
@@ -67,6 +73,15 @@ class FakeHindsight:
             return httpx.Response(200, json={"results": hits})
         if request.method == "GET" and rest == "memories/list":
             return httpx.Response(200, json={"items": facts, "total": len(facts)})
+        if request.method == "GET" and rest == "operations":
+            status = request.url.params["status"]
+            assert request.url.params["type"] == "retain"
+            if status == "failed":
+                return httpx.Response(200, json={"operations": [], "total": self.failed})
+            left = self.pending if status == "pending" else 0
+            if self.pending:
+                self.pending -= 1  # one poll later, one fewer
+            return httpx.Response(200, json={"operations": [], "total": left})
         if request.method == "DELETE" and rest == "memories":
             facts.clear()
             return httpx.Response(200, json={"success": True})
@@ -170,6 +185,7 @@ def test_exchanges_are_retained_and_recalled_into_later_answers(
     assert len(retained) == 1 and retained[0]["async"] is True
     item = retained[0]["items"][0]
     assert item["content"] == "Developer: my panel is a 64x32 hub75\n\nAssistant: Noted."
+    assert "Remember what the developer states" in item["context"]
     assert item["metadata"] == {"source": "factory-chat", "chat_id": cid}
     assert "factory-" + pid in fake.banks
 
@@ -226,7 +242,12 @@ def test_down_hindsight_is_started_in_the_background_and_the_chat_still_answers(
     assert "-v factory-hindsight-data:/home/hindsight/.pg0" in joined
     assert "HINDSIGHT_API_LLM_PROVIDER=ollama" in joined
     assert "HINDSIGHT_API_LLM_BASE_URL=http://host.docker.internal:11434/v1" in joined
-    assert "HINDSIGHT_API_LLM_OLLAMA_NUM_CTX=32768" in joined
+    assert "HINDSIGHT_API_LLM_OLLAMA_NUM_CTX=16384" in joined
+    # one local model: one call at a time, a long timeout, no second (observation) pass
+    assert "HINDSIGHT_API_LLM_MAX_CONCURRENT=1" in joined
+    assert "HINDSIGHT_API_LLM_TIMEOUT=600" in joined
+    assert "HINDSIGHT_API_WORKER_MAX_SLOTS=3" in joined
+    assert "HINDSIGHT_API_ENABLE_OBSERVATIONS=false" in joined
     assert create[-1].startswith("images.hindsight.ai/hindsight:1.3.2@sha256:")
     assert not any(k in a for a in create for k in ("API_KEY", "GH_TOKEN", "OAUTH"))
     # recording waited for the start, so this exchange is remembered after all
@@ -361,3 +382,70 @@ def test_the_cli_waits_for_memory_to_be_saved(
     svc.ask(cid, "remember me")
     assert svc.wait_memory(5) and not svc.recording
     assert any(m == "POST" and p.endswith("/memories") for m, p, _ in fake.requests)
+
+
+def test_settle_starts_hindsight_and_waits_for_extraction(
+    home: FactoryPaths, local_repo: Path, hs: tuple[FakeHindsight, FakeDocker]
+) -> None:
+    """The evaluation's wait (design §21.6): up, then no retain pending or processing."""
+    fake, docker = hs
+    fake.up = False
+    fake.banks["factory-p1"], fake.failed = [], 2  # an earlier run's failures: not counted
+    docker.on_start = lambda: setattr(fake, "up", True)
+    provider, ctx = _open(home, local_repo)
+    assert provider.settle(ctx, 5) == ""
+    assert docker.verbs() == ["pull", "create", "start"]
+    provider.record(ctx, "the panel is 64x32", "noted")
+    fake.pending = 3
+    assert provider.settle(ctx, 5) == ""
+    assert fake.pending == 0
+    fake.failed = 5
+    assert provider.settle(ctx, 5) == "3 fact extraction(s) failed"
+    assert "5 exchange(s) couldn't be turned into facts" in provider.view(ctx).note
+    assert provider.prepare(ctx, "the panel").used == "hindsight: 1 fact recalled"
+
+    fake.pending = 10_000
+    with pytest.raises(MemoryError, match="still extracting facts"):
+        provider.settle(ctx, 0.05)
+    fake.up = False
+    docker.on_start = None
+    with pytest.raises(MemoryError, match="didn't come up"):
+        provider.settle(ctx, 0.05)
+    _, ext = _open(home, local_repo, url="http://hindsight.lan:8888")
+    with pytest.raises(MemoryError, match="doesn't answer"):
+        provider.settle(ext, 1)
+
+
+def test_long_answers_are_trimmed_before_retaining(
+    home: FactoryPaths, local_repo: Path, hs: tuple[FakeHindsight, FakeDocker]
+) -> None:
+    fake, _ = hs
+    provider, ctx = _open(home, local_repo)
+    provider.record(ctx, "q" * 9000, "a" * 5000)
+    item = next(b for m, p, b in fake.requests if m == "POST" and p.endswith("/memories"))
+    content = item["items"][0]["content"]
+    assert content == f"Developer: {'q' * 8000}\n\nAssistant: {'a' * 2000} […]"
+
+
+def test_changed_settings_recreate_a_running_container(
+    home: FactoryPaths, local_repo: Path, hs: tuple[FakeHindsight, FakeDocker]
+) -> None:
+    """A healthy Hindsight with other settings is recreated: by the first chat question of a
+    process (in the background) and by every settle (the evaluation)."""
+    _, docker = hs
+    old = HindsightMemory.options_model.model_validate({"llm": {"num_ctx": 32768}})
+    docker.images.add(old.image)  # type: ignore[attr-defined]
+    service.start(docker, old)
+    assert docker.verbs() == ["create", "start"]
+
+    provider, ctx = _open(home, local_repo)
+    provider.prepare(ctx, "q")  # healthy: answers with memory, and notices the change
+    assert service._starting is not None
+    service._starting.join(5)
+    assert docker.verbs() == ["create", "start", "rm", "create", "start"]
+    provider.prepare(ctx, "q")  # checked once per process
+    assert docker.verbs().count("create") == 2
+
+    service.start(docker, old)
+    provider.settle(ctx, 5)
+    assert docker.verbs()[-3:] == ["rm", "create", "start"]

@@ -99,6 +99,9 @@ class FolderMemory:
     def clear(self, ctx: MemoryContext) -> None:
         shutil.rmtree(self.root(ctx), ignore_errors=True)
 
+    def settle(self, ctx: MemoryContext, timeout_s: float) -> str:
+        return ""  # nothing runs after an answer: what was written is there
+
     def write(self, ctx: MemoryContext, name: str, text: str) -> None:
         root = self.root(ctx)
         target = self._inside(root, name)
