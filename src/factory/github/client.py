@@ -78,6 +78,24 @@ def attachment_allowed(url: str) -> bool:
     )
 
 
+def _api_error_detail(stdout: bytes) -> str:
+    """GitHub's error reasons from an API error body, e.g. "Label name already_exists"."""
+    try:
+        body = json.loads(stdout.decode("utf-8", "replace") or "null")
+    except ValueError:
+        return ""
+    if not isinstance(body, dict):
+        return ""
+    parts = []
+    for e in body.get("errors") or []:
+        if isinstance(e, dict):
+            words = [str(e[k]) for k in ("resource", "field", "code") if e.get(k)]
+            parts.append(str(e.get("message") or " ".join(words)))
+        elif isinstance(e, str):
+            parts.append(e)
+    return "; ".join(p for p in parts if p)[:300]
+
+
 class GhIssues:
     """IssueClient backed by ``gh api``."""
 
@@ -87,8 +105,14 @@ class GhIssues:
         )
         if proc.returncode != 0:
             err = proc.stderr.decode("utf-8", "replace").strip()
+            # `gh api` says only "Validation Failed (HTTP 422)" on stderr; GitHub's reason
+            # (field, code such as already_exists) is in the response body on stdout
+            detail = _api_error_detail(proc.stdout)
+            if detail:
+                err = f"{err} ({detail})"
             limited = "rate limit" in err.lower() or "HTTP 429" in err
-            raise GitHubError(f"gh {' '.join(args[:2])} failed: {err}", rate_limited=limited)
+            what = " ".join(a for a in args[:4] if not a.startswith("-"))  # api POST repos/…
+            raise GitHubError(f"gh {what} failed: {err}", rate_limited=limited)
         return proc.stdout
 
     def __init__(self) -> None:

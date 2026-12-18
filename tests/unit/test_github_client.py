@@ -108,3 +108,42 @@ def test_download_only_github_and_size_capped(gh: FakeGh, monkeypatch: pytest.Mo
 )
 def test_attachment_hosts(url: str, ok: bool) -> None:
     assert attachment_allowed(url) is ok
+
+
+ALREADY_EXISTS = json.dumps(
+    {
+        "message": "Validation Failed",
+        "errors": [{"resource": "Label", "code": "already_exists", "field": "name"}],
+        "status": "422",
+    }
+).encode()
+
+
+def test_an_existing_label_is_not_an_error(gh: FakeGh) -> None:
+    """gh puts a 422's reason on stdout; stderr only says "Validation Failed (HTTP 422)"."""
+    gh.replies = [
+        (1, ALREADY_EXISTS, b"gh: Validation Failed (HTTP 422)\n"),  # factory: exists
+        (0, b"{}", b""),  # size:small: created
+        (0, b"", b""),  # labels added
+    ]
+    issues = GhIssues()
+    issues.add_labels("o/r", 9, ("factory", "size:small"))
+    endpoints = [c[0][4] for c in gh.calls]
+    assert endpoints == ["repos/o/r/labels", "repos/o/r/labels", "repos/o/r/issues/9/labels"]
+    issues.add_labels("o/r", 10, ("factory",))  # known now: no second label call
+    assert [c[0][4] for c in gh.calls][3:] == ["repos/o/r/issues/10/labels"]
+
+
+def test_api_errors_carry_githubs_reason(gh: FakeGh) -> None:
+    body = json.dumps(
+        {"message": "Validation Failed", "errors": [{"message": "title is too long"}]}
+    ).encode()
+    gh.replies = [(0, b"{}", b""), (1, body, b"gh: Validation Failed (HTTP 422)\n")]
+    with pytest.raises(GitHubError) as exc:
+        GhIssues().create_issue("o/r", "t" * 300, "body", ("factory",))
+    assert str(exc.value) == (
+        "gh api POST repos/o/r/issues failed: gh: Validation Failed (HTTP 422) (title is too long)"
+    )
+    gh.replies = [(1, b"not json", b"gh: Not Found (HTTP 404)\n")]
+    with pytest.raises(GitHubError, match=r"failed: gh: Not Found \(HTTP 404\)$"):
+        GhIssues().comment("o/r", 1, "hi")
