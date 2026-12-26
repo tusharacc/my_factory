@@ -1,0 +1,17 @@
+sequenceDiagram
+    autonumber
+    actor dev as Developer
+    participant cli as CLI / Server
+    participant eng as pipeline.Engine
+    participant ctr as Task container
+    actor llm as LLM backends
+    actor gh as GitHub
+    dev->>cli: factory run TEXT
+    cli->>eng: create task, execute
+    eng->>ctr: start factory-<task> with clone
+    loop for each stage in route
+        eng->>llm: run agent in container
+        llm-->>eng: validated artifact
+    end
+    eng->>gh: push branch, gh pr create --draft
+    eng-->>dev: PR url

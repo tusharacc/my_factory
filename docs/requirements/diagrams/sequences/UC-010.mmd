@@ -1,0 +1,12 @@
+sequenceDiagram
+    autonumber
+    actor dev as Developer
+    participant api as Server / CLI
+    participant mem as chat.memory provider
+    dev->>api: factory memory show / GET /api/projects/{ref}/memory
+    api->>mem: list
+    api-->>dev: files
+    opt clear
+        dev->>api: DELETE memory
+        api->>mem: clear
+    end

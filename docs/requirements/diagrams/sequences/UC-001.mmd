@@ -1,0 +1,10 @@
+sequenceDiagram
+    autonumber
+    actor dev as Developer
+    participant cli as CLI / Server
+    participant reg as core.projects
+    participant db as SQLite
+    dev->>cli: factory add PATH
+    cli->>reg: register(path)
+    reg->>db: insert project
+    cli-->>dev: project id

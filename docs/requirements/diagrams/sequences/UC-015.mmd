@@ -1,0 +1,7 @@
+sequenceDiagram
+    autonumber
+    actor dev as Developer
+    participant cli as CLI
+    participant ld as launchd
+    dev->>cli: factory service install
+    cli->>ld: load plist

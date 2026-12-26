@@ -1,0 +1,1079 @@
+version: 1
+system:
+  name: My Factory
+  description: A local multi-LLM software factory that turns tasks into reviewed draft PRs and 
+    living requirements
+actors:
+  - id: A-developer
+    name: Developer
+  - id: A-github
+    name: GitHub
+    kind: secondary
+  - id: A-llm
+    name: LLM backends
+    kind: secondary
+  - id: A-docker
+    name: Docker
+    kind: system
+use_cases:
+  - id: UC-001
+    title: Register a project
+    goal: Developer makes a repository known to the factory
+    primary_actor: A-developer
+    preconditions:
+      - Path is a git repository
+    trigger: factory add [PATH] or POST /api/projects
+    main_flow:
+      - Developer gives a repository path
+      - System resolves the repo, default branch and GitHub remote
+      - System stores the project in the registry
+      - System reports the project id
+    extensions:
+      - at: '3'
+        condition: Project is already registered
+        steps:
+          - System returns the existing project
+    errors:
+      - at: '2'
+        condition: Path is not a git repository
+        steps:
+          - System rejects the request with an error
+    postconditions:
+      success:
+        - Project is listed by `factory projects`
+      failure:
+        - Nothing is registered
+    acceptance_criteria:
+      - id: UC-001-AC1
+        text: A registered project appears in GET /api/projects
+      - id: UC-001-AC2
+        text: A non-git path is rejected with an error
+    sequence:
+      participants:
+        - id: dev
+          actor: A-developer
+        - id: cli
+          name: CLI / Server
+        - id: reg
+          name: core.projects
+        - id: db
+          name: SQLite
+      steps:
+        - from: dev
+          to: cli
+          msg: factory add PATH
+        - from: cli
+          to: reg
+          msg: register(path)
+        - from: reg
+          to: db
+          msg: insert project
+        - from: cli
+          to: dev
+          msg: project id
+          reply: true
+    history:
+      - version: 1
+        task: t-20261226-a0d4
+        change: Added
+  - id: UC-002
+    title: Run a coding task to a draft PR
+    goal: Developer hands a task to the factory and gets a reviewed, tested draft PR
+    primary_actor: A-developer
+    secondary_actors:
+      - A-github
+      - A-llm
+      - A-docker
+    preconditions:
+      - Project is registered
+      - Backends are connected (UC-013)
+      - Docker is running (container mode)
+    trigger: factory run "<task>", POST /api/tasks, factory submit or /factory skill
+    main_flow:
+      - Developer describes the task (optionally a size)
+      - System creates the task and queues it
+      - System triages the task and picks the route by size (bug, small, medium, large)
+      - System runs the stages of the route in an isolated clone of the default branch, inside a 
+        per-task container
+      - System runs review and verify loops, with fix rounds
+      - System writes the PR title and body (Foreman), pushes the branch and opens a draft PR
+      - Developer reviews and merges the PR
+    extensions:
+      - at: '3'
+        condition: Size is bug
+        steps:
+          - Analyst and spec stages are skipped
+      - at: '3'
+        condition: Size is medium or large
+        steps:
+          - Use case UC-004 runs (requirements approval gate) before implementation
+      - at: '3'
+        condition: Size is small and triage reports a behaviour change
+        steps:
+          - Analyst stage runs without a gate
+      - at: '6'
+        condition: Project has no GitHub remote
+        steps:
+          - System leaves a local branch instead of a PR
+      - at: '1'
+        condition: Project is a GitHub project (issue-first)
+        steps:
+          - Use case UC-009 files a GitHub issue instead of creating the task directly
+    errors:
+      - at: '4'
+        condition: Agent output is invalid
+        steps:
+          - System retries once with a correction, then uses the role's fallback backend
+      - at: '4'
+        condition: Backend hits auth/rate limit or daily cap
+        steps:
+          - System falls back immediately to the role's fallback backend
+      - at: '5'
+        condition: Still failing after the maximum fix rounds (default 3)
+        steps:
+          - Task ends failed, container is kept for inspection, findings are reported
+      - at: '4'
+        condition: Read-only stage modified files
+        steps:
+          - System reverts the changes
+    postconditions:
+      success:
+        - Branch factory/<task>-<slug> pushed and draft PR open
+        - Task status is done
+      failure:
+        - Task status is failed or cancelled; default branch untouched; no force-push
+    acceptance_criteria:
+      - id: UC-002-AC1
+        text: Work happens in ~/.factory/workspaces/<task>, never in the user's checkout
+      - id: UC-002-AC2
+        text: Review uses a different backend than implement unless 
+          pipeline.allow_same_review_backend is true
+      - id: UC-002-AC3
+        text: The PR is a draft, is never merged by the factory, and the default branch is never 
+          pushed to
+      - id: UC-002-AC4
+        text: The GitHub token is never passed into the container
+      - id: UC-002-AC5
+        text: Every stage output is a schema-validated JSON artifact
+    relations:
+      - type: include
+        target: UC-003
+      - type: include
+        target: UC-004
+    sequence:
+      participants:
+        - id: dev
+          actor: A-developer
+        - id: cli
+          name: CLI / Server
+        - id: eng
+          name: pipeline.Engine
+        - id: ctr
+          name: Task container
+        - id: llm
+          actor: A-llm
+        - id: gh
+          actor: A-github
+      steps:
+        - from: dev
+          to: cli
+          msg: factory run TEXT
+        - from: cli
+          to: eng
+          msg: create task, execute
+        - from: eng
+          to: ctr
+          msg: start factory-<task> with clone
+        - loop:
+            when: for each stage in route
+            steps:
+              - from: eng
+                to: llm
+                msg: run agent in container
+              - from: llm
+                to: eng
+                msg: validated artifact
+                reply: true
+        - from: eng
+          to: gh
+          msg: push branch, gh pr create --draft
+        - from: eng
+          to: dev
+          msg: PR url
+          reply: true
+    history:
+      - version: 1
+        task: t-20261226-a0d4
+        change: Added
+  - id: UC-003
+    title: Answer an agent's question
+    goal: Developer supplies information an agent needs, then the task resumes
+    primary_actor: A-developer
+    secondary_actors:
+      - A-github
+    preconditions:
+      - Task is in status needs_input
+    trigger: A stage's output contains questions
+    main_flow:
+      - System stops the task container and sets needs_input
+      - System shows the questions (CLI status, dashboard, or GitHub issue comment)
+      - Developer answers
+      - System stores the answer and requeues the task
+      - System re-runs the asking stage, which sees the answer
+    extensions:
+      - at: '3'
+        condition: Task came from a GitHub issue
+        steps:
+          - Developer's next issue comment is the answer
+      - at: '3'
+        condition: Several questions are pending
+        steps:
+          - Developer answers by question id with -q
+    errors:
+      - at: '3'
+        condition: Task is not waiting for input
+        steps:
+          - System rejects the answer with an error
+    postconditions:
+      success:
+        - Task is queued and continues
+      failure:
+        - Task stays needs_input
+    acceptance_criteria:
+      - id: UC-003-AC1
+        text: Answering a task not in needs_input is refused
+      - id: UC-003-AC2
+        text: Every agent prompt includes the developer's answers on re-run
+      - id: UC-003-AC3
+        text: Only comments from users with write access count as answers
+    sequence:
+      participants:
+        - id: dev
+          actor: A-developer
+        - id: api
+          name: Server / CLI
+        - id: t
+          name: core.tasks
+        - id: eng
+          name: Engine
+      steps:
+        - from: dev
+          to: api
+          msg: factory answer TASK TEXT / POST /api/tasks/{ref}/answer
+        - from: api
+          to: t
+          msg: answer()
+        - from: api
+          to: eng
+          msg: resume task
+        - from: api
+          to: dev
+          msg: queued
+          reply: true
+    history:
+      - version: 1
+        task: t-20261226-a0d4
+        change: Added
+  - id: UC-004
+    title: Approve or revise requirements
+    goal: Developer reviews the Analyst's updated use cases and diagrams before spec/implementation
+    primary_actor: A-developer
+    secondary_actors:
+      - A-github
+    preconditions:
+      - Task size is in pipeline.approval_gate (medium, large) or is analysis
+      - Task is awaiting_approval
+    trigger: Analyst stage finishes
+    main_flow:
+      - System validates use-cases.yaml, bumps version, records history and regenerates 
+        Markdown/Mermaid/Excalidraw
+      - System shows the diff, affected use cases and gaps and pauses
+      - Developer inspects the requirements
+      - Developer approves
+      - System resumes the pipeline; affected use cases and acceptance criteria flow into later 
+        stages and the PR
+    extensions:
+      - at: '4'
+        condition: Developer requests changes
+        steps:
+          - Developer sends comments (factory revise, /changes in an issue, dashboard)
+          - System supersedes the Analyst run and re-runs it with the feedback
+          - Use case resumes at step 2
+      - at: '3'
+        condition: Developer edits diagrams in the Requirements page
+        steps:
+          - System saves the Excalidraw file; later regenerations keep user-drawn elements
+    errors:
+      - at: '1'
+        condition: Analyst YAML fails validation
+        steps:
+          - System gives the validation error back for one corrective retry
+    postconditions:
+      success:
+        - Requirements committed on the task branch
+      failure:
+        - Task not advanced
+    acceptance_criteria:
+      - id: UC-004-AC1
+        text: Approve is refused unless task is awaiting_approval
+      - id: UC-004-AC2
+        text: Regenerating requirements from unchanged YAML is byte-identical
+      - id: UC-004-AC3
+        text: 'Use-case ids are never reused; removed behaviour is status: retired'
+      - id: UC-004-AC4
+        text: Only use-cases.yaml is edited by the LLM
+    sequence:
+      participants:
+        - id: dev
+          actor: A-developer
+        - id: eng
+          name: Engine
+        - id: an
+          name: Analyst agent
+        - id: gen
+          name: requirements.generate
+      steps:
+        - from: eng
+          to: an
+          msg: update use-cases.yaml
+        - from: an
+          to: eng
+          msg: AnalystReport
+          reply: true
+        - from: eng
+          to: gen
+          msg: validate, version, history, render
+        - from: eng
+          to: dev
+          msg: awaiting_approval
+        - alt:
+            - when: approved
+              steps:
+                - from: dev
+                  to: eng
+                  msg: factory approve / POST approve
+            - when: changes
+              steps:
+                - from: dev
+                  to: eng
+                  msg: factory revise / POST request-changes
+                - from: eng
+                  to: an
+                  msg: re-run with feedback
+    history:
+      - version: 1
+        task: t-20261226-a0d4
+        change: Added
+  - id: UC-005
+    title: Reverse-engineer a project's requirements
+    goal: Developer documents an existing app as use cases and learns where its docs disagree with 
+      the code
+    primary_actor: A-developer
+    secondary_actors:
+      - A-github
+    preconditions:
+      - Project is registered
+    trigger: factory analyze [--focus AREA] or POST /api/projects/{ref}/analyze
+    main_flow:
+      - Developer starts analysis (optionally for one area)
+      - System creates an analysis task (no triage)
+      - Analyst reads code and existing documents and writes use-cases.yaml
+      - System generates the requirements documents
+      - System pauses for approval showing gaps (undocumented, contradiction, outdated, incomplete)
+      - Developer approves
+      - System delivers a PR adding docs/requirements/; existing documents are not edited
+    extensions:
+      - at: '6'
+        condition: Developer requests changes
+        steps:
+          - Analyst revises
+    postconditions:
+      success:
+        - Draft PR with requirements and gap report
+      failure:
+        - No PR
+    acceptance_criteria:
+      - id: UC-005-AC1
+        text: Analysis tasks always pass the approval gate
+      - id: UC-005-AC2
+        text: Existing documents are never modified
+      - id: UC-005-AC3
+        text: Gaps are listed with kind, location, detail
+    relations:
+      - type: include
+        target: UC-004
+    sequence:
+      participants:
+        - id: dev
+          actor: A-developer
+        - id: cli
+          name: CLI / Server
+        - id: eng
+          name: Engine
+        - id: an
+          name: Analyst agent
+        - id: gh
+          actor: A-github
+      steps:
+        - from: dev
+          to: cli
+          msg: factory analyze
+        - from: cli
+          to: eng
+          msg: create task size=analysis
+        - from: eng
+          to: an
+          msg: reverse-engineer
+        - from: eng
+          to: dev
+          msg: awaiting_approval with gaps
+        - from: dev
+          to: eng
+          msg: approve
+        - from: eng
+          to: gh
+          msg: draft PR
+    history:
+      - version: 1
+        task: t-20261226-a0d4
+        change: Added
+  - id: UC-006
+    title: Monitor and control tasks
+    goal: Developer follows tasks live and controls them
+    primary_actor: A-developer
+    preconditions:
+      - Server running (factory serve) for dashboard
+    trigger: Developer opens the dashboard or runs list/status/logs
+    main_flow:
+      - Developer opens the dashboard on 127.0.0.1:4600 or runs factory list/status
+      - System shows tasks, stage timeline, backends, durations, questions and results
+      - System streams live events over SSE
+      - Developer reads logs (secrets redacted), diff and delivery text
+      - Developer cancels or retries (optionally --from a stage)
+    extensions:
+      - at: '5'
+        condition: Retry from a stage
+        steps:
+          - System restores the workspace tree to the state before that stage with a new commit (no 
+            history rewrite)
+      - at: '5'
+        condition: Cancel
+        steps:
+          - Task stops at the next checkpoint
+    errors:
+      - at: '1'
+        condition: Missing or wrong API token
+        steps:
+          - System answers 401
+      - at: '5'
+        condition: Task is running and retry requested
+        steps:
+          - 'System refuses: cancel first'
+    postconditions:
+      success:
+        - Task state changed as requested
+      failure:
+        - No change
+    acceptance_criteria:
+      - id: UC-006-AC1
+        text: Every /api call needs the X-Factory-Token (or ?token= for SSE)
+      - id: UC-006-AC2
+        text: Logs are redacted of secrets
+      - id: UC-006-AC3
+        text: Retry --from never force-pushes or rewrites the branch
+      - id: UC-006-AC4
+        text: Server binds 127.0.0.1
+    sequence:
+      participants:
+        - id: dev
+          actor: A-developer
+        - id: ui
+          name: Dashboard
+        - id: api
+          name: FastAPI server
+        - id: run
+          name: TaskRunner
+      steps:
+        - from: dev
+          to: ui
+          msg: open
+        - from: ui
+          to: api
+          msg: GET /api/tasks, /api/events (SSE)
+        - from: api
+          to: ui
+          msg: tasks and events
+          reply: true
+        - opt:
+            when: developer acts
+            steps:
+              - from: ui
+                to: api
+                msg: POST /api/tasks/{ref}/cancel|retry
+              - from: api
+                to: run
+                msg: apply action
+    history:
+      - version: 1
+        task: t-20261226-a0d4
+        change: Added
+  - id: UC-007
+    title: Turn GitHub issues into tasks
+    goal: Developer drives the factory from labelled GitHub issues
+    primary_actor: A-developer
+    secondary_actors:
+      - A-github
+    preconditions:
+      - Project is watched (factory watch)
+      - Server running or factory poll
+    trigger: Open issue carries the factory label (watcher polls every 180 s)
+    main_flow:
+      - System polls open issues with the label
+      - System creates one task per issue and comments that it picked it up
+      - System posts questions, requirements for approval and progress as issue comments
+      - Developer replies (answer, /approve, /changes <text>)
+      - System links the draft PR to the issue
+    extensions:
+      - at: '2'
+        condition: Issue has a size:<size> label
+        steps:
+          - System uses that size
+      - at: '2'
+        condition: Label removed or issue closed before work starts
+        steps:
+          - System cancels the task
+      - at: '5'
+        condition: PR merged or closed
+        steps:
+          - System cleans up the task workspace
+    errors:
+      - at: '4'
+        condition: Commenter lacks write access
+        steps:
+          - System ignores the comment
+    postconditions:
+      success:
+        - Issue and task linked; PR closes issue when merged
+      failure:
+        - Task cancelled
+    acceptance_criteria:
+      - id: UC-007-AC1
+        text: At most one task per issue
+      - id: UC-007-AC2
+        text: Only comments by people with write access are acted on
+      - id: UC-007-AC3
+        text: Images in the issue are passed to agents
+      - id: UC-007-AC4
+        text: Watching is opt-in per project
+    relations:
+      - type: extend
+        target: UC-002
+    sequence:
+      participants:
+        - id: dev
+          actor: A-developer
+        - id: w
+          name: Watcher
+        - id: gh
+          actor: A-github
+        - id: eng
+          name: Engine
+      steps:
+        - loop:
+            when: every github.poll_seconds
+            steps:
+              - from: w
+                to: gh
+                msg: list open issues with label
+              - from: w
+                to: eng
+                msg: create/resume task
+              - from: w
+                to: gh
+                msg: post comment
+        - from: dev
+          to: gh
+          msg: reply /approve
+    history:
+      - version: 1
+        task: t-20261226-a0d4
+        change: Added
+  - id: UC-008
+    title: Ask the project chat a question
+    goal: Developer gets read-only answers about a project's code
+    primary_actor: A-developer
+    secondary_actors:
+      - A-llm
+    preconditions:
+      - Project is registered
+    trigger: factory chat, Chat tab, POST /api/chats/{ref}/messages
+    main_flow:
+      - Developer asks a question
+      - System refreshes a snapshot clone of the default branch
+      - System runs the chat agent in a container with the snapshot mounted read-only
+      - System returns the answer and keeps the conversation
+    extensions:
+      - at: '3'
+        condition: chat.memory is folder or hindsight
+        steps:
+          - Use case UC-010 recalls and updates memory
+    errors:
+      - at: '3'
+        condition: Memory provider fails or times out
+        steps:
+          - System answers anyway with a note
+    postconditions:
+      success:
+        - Answer stored in chat
+      failure:
+        - Error shown
+    acceptance_criteria:
+      - id: UC-008-AC1
+        text: The user's checkout is never read or modified
+      - id: UC-008-AC2
+        text: Snapshot is mounted read-only
+      - id: UC-008-AC3
+        text: Chat calls are recorded as invocations without a stage run
+      - id: UC-008-AC4
+        text: At most max_concurrent_chats run at once
+    relations:
+      - type: extend
+        target: UC-010
+    sequence:
+      participants:
+        - id: dev
+          actor: A-developer
+        - id: api
+          name: Chat service
+        - id: snap
+          name: git.snapshot
+        - id: llm
+          actor: A-llm
+      steps:
+        - from: dev
+          to: api
+          msg: question
+        - from: api
+          to: snap
+          msg: refresh clone
+        - from: api
+          to: llm
+          msg: answer (ro mount)
+        - from: llm
+          to: api
+          msg: answer
+          reply: true
+        - from: api
+          to: dev
+          msg: answer
+          reply: true
+    history:
+      - version: 1
+        task: t-20261226-a0d4
+        change: Added
+  - id: UC-009
+    title: File work as a GitHub issue
+    goal: Developer turns a request or chat answer into a GitHub issue that the factory picks up
+    primary_actor: A-developer
+    secondary_actors:
+      - A-github
+    preconditions:
+      - Project has a GitHub remote
+    trigger: New task on a GitHub project, factory issue new, or Create issue from chat
+    main_flow:
+      - Developer describes the work
+      - System files an issue, labelled to start or left in backlog
+      - System has the watcher pick it up now when started
+      - Developer later starts a backlog issue (factory issue start N)
+    extensions:
+      - at: '2'
+        condition: start is false
+        steps:
+          - Issue waits in backlog without the factory label
+    errors:
+      - at: '2'
+        condition: GitHub error
+        steps:
+          - System reports 502 / an error
+      - at: '3'
+        condition: Watcher is off
+        steps:
+          - System tells the developer the task starts at the next poll
+    postconditions:
+      success:
+        - Issue exists; task exists if started
+      failure:
+        - No issue
+    acceptance_criteria:
+      - id: UC-009-AC1
+        text: For GitHub projects, factory submit, /factory and dashboard New task create an issue, 
+          not a direct task
+      - id: UC-009-AC2
+        text: Only the watcher creates tasks from issues
+    relations:
+      - type: extend
+        target: UC-002
+    sequence:
+      participants:
+        - id: dev
+          actor: A-developer
+        - id: api
+          name: Server / CLI
+        - id: gh
+          actor: A-github
+        - id: w
+          name: Watcher
+      steps:
+        - from: dev
+          to: api
+          msg: new task / issue new
+        - from: api
+          to: gh
+          msg: create issue
+        - opt:
+            when: start
+            steps:
+              - from: api
+                to: w
+                msg: poll_project
+        - from: api
+          to: dev
+          msg: issue + task
+          reply: true
+    history:
+      - version: 1
+        task: t-20261226-a0d4
+        change: Added
+  - id: UC-010
+    title: Manage chat memory
+    goal: Developer lets the chat remember a project and can inspect or clear it
+    level: subfunction
+    primary_actor: A-developer
+    preconditions:
+      - chat.memory.provider is folder or hindsight
+    trigger: Chat tab Memory entry or factory memory show/clear/eval
+    main_flow:
+      - System recalls memory before an answer and updates it after
+      - Developer views, edits or clears memory files
+      - Developer optionally compares providers with factory memory eval
+    extensions:
+      - at: '1'
+        condition: Provider is hindsight
+        steps:
+          - System starts the factory-hindsight container on demand and stops it after idle minutes
+    errors:
+      - at: '1'
+        condition: Provider unavailable
+        steps:
+          - Answer proceeds with a note
+    postconditions:
+      success:
+        - Memory reflects edits
+      failure:
+        - Memory unchanged
+    acceptance_criteria:
+      - id: UC-010-AC1
+        text: Default provider is none
+      - id: UC-010-AC2
+        text: Secrets are scrubbed from folder memory after each answer
+      - id: UC-010-AC3
+        text: Hindsight data lives in a separate volume
+    sequence:
+      participants:
+        - id: dev
+          actor: A-developer
+        - id: api
+          name: Server / CLI
+        - id: mem
+          name: chat.memory provider
+      steps:
+        - from: dev
+          to: api
+          msg: factory memory show / GET /api/projects/{ref}/memory
+        - from: api
+          to: mem
+          msg: list
+        - from: api
+          to: dev
+          msg: files
+          reply: true
+        - opt:
+            when: clear
+            steps:
+              - from: dev
+                to: api
+                msg: DELETE memory
+              - from: api
+                to: mem
+                msg: clear
+    history:
+      - version: 1
+        task: t-20261226-a0d4
+        change: Added
+  - id: UC-011
+    title: Install an extension
+    goal: Developer enables an optional capability such as Archify
+    level: subfunction
+    primary_actor: A-developer
+    preconditions:
+      - Extension is in extensions REGISTRY
+    trigger: factory ext install NAME
+    main_flow:
+      - Developer installs the extension
+      - System enables it and builds its container
+      - Dashboard shows its tab for each project
+      - Developer runs its actions (factory archify)
+    extensions:
+      - at: '1'
+        condition: Developer removes it
+        steps:
+          - System disables it; outputs are deleted unless --keep-outputs
+    errors:
+      - at: '2'
+        condition: Download or build fails
+        steps:
+          - System reports the error
+    postconditions:
+      success:
+        - Extension tab available
+      failure:
+        - Not installed
+    acceptance_criteria:
+      - id: UC-011-AC1
+        text: Extension pages are served under /x/ with signed links and sandbox CSP
+      - id: UC-011-AC2
+        text: /x/ never falls back to the dashboard page
+    sequence:
+      participants:
+        - id: dev
+          actor: A-developer
+        - id: cli
+          name: CLI / Server
+        - id: ext
+          name: extensions.archify
+      steps:
+        - from: dev
+          to: cli
+          msg: factory ext install archify
+        - from: cli
+          to: ext
+          msg: install
+        - from: dev
+          to: cli
+          msg: factory archify
+        - from: cli
+          to: ext
+          msg: run analysis in container
+    history:
+      - version: 1
+        task: t-20261226-a0d4
+        change: Added
+  - id: UC-012
+    title: Learn from mistakes
+    goal: Factory avoids repeating review/verify mistakes
+    level: subfunction
+    primary_actor: A-developer
+    preconditions:
+      - Learning enabled
+    trigger: A task fix round or developer feedback
+    main_flow:
+      - System records lessons from findings and corrections
+      - System injects lessons (template key lessons) into later agent prompts
+    errors:
+      - at: '1'
+        condition: Learning fails
+        steps:
+          - Task continues unaffected
+    postconditions:
+      success:
+        - Lessons stored
+      failure:
+        - No lessons
+    acceptance_criteria:
+      - id: UC-012-AC1
+        text: Learning never fails a task
+      - id: UC-012-AC2
+        text: Approval comments go to feedback, not lessons
+    sequence:
+      participants:
+        - id: dev
+          actor: A-developer
+        - id: eng
+          name: Engine
+        - id: ln
+          name: learning
+      steps:
+        - from: eng
+          to: ln
+          msg: record lessons
+        - from: eng
+          to: ln
+          msg: load lessons for prompt
+    history:
+      - version: 1
+        task: t-20261226-a0d4
+        change: Added
+  - id: UC-013
+    title: Connect and verify LLM backends
+    goal: Developer connects claude, codex and gemini for containers and checks the setup
+    level: subfunction
+    primary_actor: A-developer
+    secondary_actors:
+      - A-llm
+      - A-docker
+    preconditions:
+      - Docker installed
+    trigger: factory login <backend> / factory doctor [--deep]
+    main_flow:
+      - Developer runs factory login for a backend
+      - System stores the credential (token file, Docker volume, or key file)
+      - Developer runs factory doctor --deep
+      - System checks Docker, toolchain image and prompts each backend
+    extensions:
+      - at: '1'
+        condition: Docker not running
+        steps:
+          - System tries open -a Docker and waits 90 s
+    errors:
+      - at: '4'
+        condition: A backend fails
+        steps:
+          - Doctor reports it; tasks fall back
+    postconditions:
+      success:
+        - Backends usable in containers
+      failure:
+        - Backend unusable
+    acceptance_criteria:
+      - id: UC-013-AC1
+        text: Credentials are stored 0600 and never include the GitHub token
+      - id: UC-013-AC2
+        text: Host credentials are not reused in containers
+    sequence:
+      participants:
+        - id: dev
+          actor: A-developer
+        - id: cli
+          name: CLI
+        - id: cred
+          name: containers.credentials
+        - id: dk
+          actor: A-docker
+      steps:
+        - from: dev
+          to: cli
+          msg: factory login claude
+        - from: cli
+          to: cred
+          msg: store
+        - from: dev
+          to: cli
+          msg: factory doctor --deep
+        - from: cli
+          to: dk
+          msg: check images and prompts
+    history:
+      - version: 1
+        task: t-20261226-a0d4
+        change: Added
+  - id: UC-014
+    title: Control cost, limits and network
+    goal: Developer bounds spend, resources and egress
+    level: subfunction
+    primary_actor: A-developer
+    trigger: Configuration in ~/.factory/config.yaml or .factory.yaml
+    main_flow:
+      - Developer sets daily caps, roles, container limits, network policy
+      - System enforces them per task and shows factory stats
+    extensions:
+      - at: '2'
+        condition: Network mode is restricted
+        steps:
+          - Containers reach only LLM APIs, registries and allow-listed hosts via proxy
+      - at: '2'
+        condition: Backend at 80% of cap
+        steps:
+          - System warns
+      - at: '2'
+        condition: Cap reached
+        steps:
+          - System falls back to another backend
+    errors:
+      - at: '1'
+        condition: Invalid config key
+        steps:
+          - System fails naming the field path (ConfigError)
+    postconditions:
+      success:
+        - Limits applied
+      failure:
+        - Config rejected
+    acceptance_criteria:
+      - id: UC-014-AC1
+        text: Default daily cap is 50 invocations per backend
+      - id: UC-014-AC2
+        text: Machine-wide keys are rejected in .factory.yaml
+      - id: UC-014-AC3
+        text: Containers drop capabilities and limit CPU/memory
+    sequence:
+      participants:
+        - id: dev
+          actor: A-developer
+        - id: cfg
+          name: core.config
+        - id: eng
+          name: Engine
+      steps:
+        - from: dev
+          to: cfg
+          msg: edit config
+        - from: cfg
+          to: eng
+          msg: validated config
+        - from: eng
+          to: dev
+          msg: stats / warnings
+          reply: true
+    history:
+      - version: 1
+        task: t-20261226-a0d4
+        change: Added
+  - id: UC-015
+    title: Run the factory as a background service
+    goal: Developer keeps the server running
+    level: subfunction
+    primary_actor: A-developer
+    preconditions:
+      - macOS launchd
+    trigger: factory service install / factory serve
+    main_flow:
+      - Developer installs the service
+      - System starts the server at login and restarts it on crash
+      - System logs to ~/.factory/logs/server.log
+    postconditions:
+      success:
+        - Service running
+      failure:
+        - No service
+    acceptance_criteria:
+      - id: UC-015-AC1
+        text: install/uninstall/status are supported
+    sequence:
+      participants:
+        - id: dev
+          actor: A-developer
+        - id: cli
+          name: CLI
+        - id: ld
+          name: launchd
+      steps:
+        - from: dev
+          to: cli
+          msg: factory service install
+        - from: cli
+          to: ld
+          msg: load plist
+    history:
+      - version: 1
+        task: t-20261226-a0d4
+        change: Added

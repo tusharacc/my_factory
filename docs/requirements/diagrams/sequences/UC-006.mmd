@@ -1,0 +1,13 @@
+sequenceDiagram
+    autonumber
+    actor dev as Developer
+    participant ui as Dashboard
+    participant api as FastAPI server
+    participant run as TaskRunner
+    dev->>ui: open
+    ui->>api: GET /api/tasks, /api/events (SSE)
+    api-->>ui: tasks and events
+    opt developer acts
+        ui->>api: POST /api/tasks/{ref}/cancel|retry
+        api->>run: apply action
+    end

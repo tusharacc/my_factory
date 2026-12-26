@@ -1,0 +1,13 @@
+sequenceDiagram
+    autonumber
+    actor dev as Developer
+    participant cli as CLI / Server
+    participant eng as Engine
+    participant an as Analyst agent
+    actor gh as GitHub
+    dev->>cli: factory analyze
+    cli->>eng: create task size=analysis
+    eng->>an: reverse-engineer
+    eng->>dev: awaiting_approval with gaps
+    dev->>eng: approve
+    eng->>gh: draft PR

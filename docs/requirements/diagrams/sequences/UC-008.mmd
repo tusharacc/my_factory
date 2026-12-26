@@ -1,0 +1,11 @@
+sequenceDiagram
+    autonumber
+    actor dev as Developer
+    participant api as Chat service
+    participant snap as git.snapshot
+    actor llm as LLM backends
+    dev->>api: question
+    api->>snap: refresh clone
+    api->>llm: answer (ro mount)
+    llm-->>api: answer
+    api-->>dev: answer
