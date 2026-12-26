@@ -92,6 +92,7 @@ class PipelineConfig(_Model):
     # Sizes that pause for requirements approval. `analysis` tasks always do.
     approval_gate: list[TaskSize] = [TaskSize.MEDIUM, TaskSize.LARGE]
     allow_same_review_backend: bool = False
+    install_timeout_s: int = Field(default=900, ge=10, le=7200)
 
 
 class ToolchainConfig(_Model):
@@ -122,6 +123,8 @@ class CommandsConfig(_Model):
     setup: str | None = None
     test: str | None = None
     lint: str | None = None
+    # runs on the host in your checkout after a task is merged, before the push (§22)
+    install: str | None = None
 
 
 class ImageConfig(_Model):

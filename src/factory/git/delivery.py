@@ -1,18 +1,33 @@
-"""Host-side delivery: push the task branch and open a draft PR (design §9, AC-11.2/11.3).
+"""Host-side delivery: merge the task branch into the default branch, install, push (§22, ADR-21).
 
-Only this module talks to GitHub. Containers never receive GitHub credentials.
+Personal projects use GitHub as storage, not as a review gate, so a finished task is merged
+straight into the default branch:
+
+1. **merge** in the task's workspace: ``git merge --no-ff`` of the task branch into the latest
+   default branch (``origin/<main>``, or the local repository's without a GitHub remote). A
+   conflict stops delivery with nothing changed;
+2. **sync** the user's checkout: fast-forward it to the merge, but only when it is on the default
+   branch with no uncommitted changes to tracked files; otherwise it is left alone and a note
+   says so;
+3. **install**: the project's ``commands.install`` runs in the synced checkout. If it fails, the
+   checkout is moved back to where it was and nothing is pushed;
+4. **push** the default branch to GitHub (one retry after merging what arrived meanwhile). The
+   merge commit says ``Closes #n``, so GitHub closes the issue.
+
+Only this module pushes. Containers never receive GitHub credentials, and nothing is ever
+force-pushed.
 """
 
 from __future__ import annotations
 
-import json
+import os
 import subprocess
-import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
 
 from factory.git.repo import GitError, Workspace, git
+
+INSTALL_TAIL = 40  # lines of a failed install's output quoted in the error
 
 
 class DeliveryError(Exception):
@@ -21,76 +36,15 @@ class DeliveryError(Exception):
 
 @dataclass
 class DeliveryResult:
-    url: str  # PR URL, a description of the local branch, or "" when nothing changed
-    kind: str  # "pr" | "local" | "none" (no commits: nothing to push or review)
-
-
-class GitHubClient(Protocol):
-    def find_pr(self, repo: str, branch: str) -> str | None: ...
-    def create_draft_pr(self, repo: str, head: str, base: str, title: str, body: str) -> str: ...
-    def update_pr(self, repo: str, url: str, title: str, body: str) -> None: ...
-
-
-class GhCli:
-    """GitHubClient backed by the authenticated ``gh`` CLI."""
-
-    def _gh(self, *args: str) -> str:
-        proc = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=120)
-        if proc.returncode != 0:
-            raise DeliveryError(
-                f"gh {args[0]} {args[1] if len(args) > 1 else ''} failed: {proc.stderr.strip()}"
-            )
-        return proc.stdout.strip()
-
-    def find_pr(self, repo: str, branch: str) -> str | None:
-        out = self._gh(
-            "pr",
-            "list",
-            "--repo",
-            repo,
-            "--head",
-            branch,
-            "--state",
-            "open",
-            "--json",
-            "url",
-            "--limit",
-            "1",
-        )
-        items = json.loads(out or "[]")
-        return items[0]["url"] if items else None
-
-    def create_draft_pr(self, repo: str, head: str, base: str, title: str, body: str) -> str:
-        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
-            f.write(body)
-            body_file = f.name
-        try:
-            return self._gh(
-                "pr",
-                "create",
-                "--repo",
-                repo,
-                "--draft",
-                "--head",
-                head,
-                "--base",
-                base,
-                "--title",
-                title,
-                "--body-file",
-                body_file,
-            )
-        finally:
-            Path(body_file).unlink(missing_ok=True)
-
-    def update_pr(self, repo: str, url: str, title: str, body: str) -> None:
-        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
-            f.write(body)
-            body_file = f.name
-        try:
-            self._gh("pr", "edit", url, "--repo", repo, "--title", title, "--body-file", body_file)
-        finally:
-            Path(body_file).unlink(missing_ok=True)
+    # "merged": in the default branch and pushed to GitHub; "local": merged into the local
+    # default branch (no GitHub remote); "branch": no GitHub remote and the checkout couldn't
+    # be synced, so the task branch was left in the local repository; "none": no commits
+    kind: str
+    url: str = ""  # commit URL, a description of where the work is, or ""
+    commit: str | None = None
+    synced: bool = False
+    installed: bool | None = None  # None: no install command, or the install was skipped
+    notes: list[str] = field(default_factory=list)
 
 
 def deliver(
@@ -99,63 +53,250 @@ def deliver(
     branch: str,
     default_branch: str,
     branch_prefix: str,
+    project_path: Path,
     github_repo: str | None,
-    title: str,
-    body: str,
-    github: GitHubClient,
+    message: str,
+    install: str | None = None,
+    install_timeout: int = 900,
+    install_log: Path | None = None,
     base: str | None = None,
 ) -> DeliveryResult:
-    """Push ``branch`` and open/update a draft PR, or hand the branch to the local repo.
-
-    A branch with no commits beyond ``base`` (the task found nothing to change, e.g. a
-    check that passed) is neither pushed nor proposed: GitHub refuses a PR without commits.
-    """
+    """Merge ``branch`` into ``default_branch``, sync the checkout, install, then push."""
     if branch == default_branch or not branch.startswith(branch_prefix):
         raise DeliveryError(
-            f"refusing to deliver branch {branch!r}: only {branch_prefix}* "
-            f"branches are pushed, never {default_branch!r}"
+            f"refusing to deliver branch {branch!r}: only {branch_prefix}* branches are merged"
         )
     if base is not None and commits_ahead(ws, base) == 0:
-        return DeliveryResult("", "none")
-    if github_repo:
-        if base is not None and base.startswith("local/") and not _on_remote(ws, default_branch):
-            # The task started from a branch GitHub doesn't have: pushing would publish its
-            # unpushed commits, and GitHub can't open a PR against it.
-            raise DeliveryError(
-                f"the base branch {default_branch!r} is not on GitHub ({github_repo}), so no "
-                "pull request can target it, and pushing would publish its unpushed commits. "
-                "Nothing was pushed. Push that branch first, or if it isn't the project's main "
-                "branch, re-register the project (`factory add <path>`) and run the task again."
-            )
-        try:
-            git("push", "--quiet", "-u", "origin", f"{branch}:{branch}", cwd=ws.path)
-        except GitError as exc:
-            raise DeliveryError(_explain_push(exc, branch)) from exc
-        existing = github.find_pr(github_repo, branch)
-        if existing:
-            github.update_pr(github_repo, existing, title, body)
-            return DeliveryResult(existing, "pr")
-        return DeliveryResult(
-            github.create_draft_pr(github_repo, branch, default_branch, title, body), "pr"
+        return DeliveryResult("none")
+    remote = "origin" if github_repo else "local"
+    target = _fetch(ws, remote, default_branch)
+    sha = _merge(ws, branch, default_branch, target, message)
+    try:
+        return _finish(
+            ws,
+            sha=sha,
+            branch=branch,
+            default_branch=default_branch,
+            project_path=project_path,
+            github_repo=github_repo,
+            message=message,
+            install=install,
+            install_timeout=install_timeout,
+            install_log=install_log,
         )
-    # No GitHub remote: create/update the branch in the user's repo (their checkout is untouched).
+    except BaseException:
+        # a retry continues on the task branch, not on the unpushed merge
+        git("checkout", "--quiet", branch, cwd=ws.path, check=False)
+        raise
+
+
+def _finish(
+    ws: Workspace,
+    *,
+    sha: str,
+    branch: str,
+    default_branch: str,
+    project_path: Path,
+    github_repo: str | None,
+    message: str,
+    install: str | None,
+    install_timeout: int,
+    install_log: Path | None,
+) -> DeliveryResult:
+    """Sync, install and push the merge ``sha`` (steps 2-4)."""
+    result = DeliveryResult("merged" if github_repo else "local", commit=sha)
+
+    previous: str | None = None
+    try:
+        previous = sync_checkout(project_path, default_branch, ws.path, sha)
+        result.synced = True
+    except GitError as exc:
+        result.notes.append(f"Your checkout wasn't updated: {exc}")
+
+    if install:
+        if result.synced:
+            ok, tail = run_install(install, project_path, install_timeout, install_log)
+            if not ok:
+                assert previous is not None
+                rolled_back = _roll_back(project_path, sha, previous)
+                where = (
+                    "your checkout was put back where it was"
+                    if rolled_back
+                    else "your checkout couldn't be put back (it changed meanwhile)"
+                )
+                raise DeliveryError(
+                    f"install failed: `{install}`; {where}, nothing was pushed, and the task "
+                    f"branch {branch} is kept for a retry.\n\n{tail}"
+                )
+            result.installed = True
+        else:
+            result.notes.append(f"`{install}` didn't run: pull and install yourself.")
+
+    if github_repo:
+        sha = _push(ws, default_branch, branch, message)
+        result.commit = sha
+        result.url = f"https://github.com/{github_repo}/commit/{sha}"
+        if result.synced and git("rev-parse", "HEAD", cwd=project_path) != sha:
+            # the push merged commits that arrived meanwhile: bring the checkout along
+            try:
+                sync_checkout(project_path, default_branch, ws.path, sha)
+            except GitError as exc:
+                result.notes.append(f"Your checkout is behind GitHub: {exc}")
+        return result
+    if result.synced:
+        result.url = f"local {default_branch} {sha[:7]}"
+        return result
+    # no GitHub and the checkout couldn't take the merge: leave the branch where the user is
     try:
         git("push", "--quiet", "local", f"{branch}:{branch}", cwd=ws.path)
     except GitError as exc:
         raise DeliveryError(_explain_push(exc, branch)) from exc
-    return DeliveryResult(f"local branch {branch}", "local")
+    result.kind = "branch"
+    result.url = f"local branch {branch}"
+    result.notes.append(f"Merge {branch} into {default_branch} yourself.")
+    return result
 
 
-def _on_remote(ws: Workspace, branch: str) -> bool:
-    """Whether GitHub has ``branch`` (True when that can't be checked: push decides then)."""
+# ---------------------------------------------------------------------------- steps
+
+
+def _fetch(ws: Workspace, remote: str, branch: str) -> str:
     proc = subprocess.run(
-        ["git", "ls-remote", "--exit-code", "--heads", "origin", branch],
+        ["git", "fetch", "--quiet", "--no-tags", remote, branch],
         cwd=ws.path,
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=120,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
     )
-    return proc.returncode != 2  # 2: reachable, no such branch
+    if proc.returncode != 0:
+        where = "GitHub" if remote == "origin" else "your repository"
+        raise DeliveryError(
+            f"couldn't fetch {branch} from {where}: {(proc.stderr or proc.stdout).strip()}"
+        )
+    return f"{remote}/{branch}"
+
+
+def _merge(ws: Workspace, branch: str, default: str, target: str, message: str) -> str:
+    """Merge ``branch`` into ``default`` (reset to ``target``) in the workspace."""
+    git("checkout", "--quiet", "-B", default, target, cwd=ws.path)
+    proc = subprocess.run(
+        ["git", "merge", "--no-ff", "--no-verify", "--quiet", "-m", message, branch],
+        cwd=ws.path,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    if proc.returncode != 0:
+        conflicts = git("diff", "--name-only", "--diff-filter=U", cwd=ws.path, check=False)
+        git("merge", "--abort", cwd=ws.path, check=False)
+        git("checkout", "--quiet", branch, cwd=ws.path, check=False)
+        if conflicts:
+            files = ", ".join(conflicts.split())
+            raise DeliveryError(
+                f"{branch} conflicts with {default} ({files}): someone changed the same lines "
+                "since the task started. Nothing was merged or pushed."
+            )
+        raise DeliveryError(f"merging {branch} failed: {(proc.stderr or proc.stdout).strip()}")
+    return git("rev-parse", "HEAD", cwd=ws.path)
+
+
+def sync_checkout(repo: Path, branch: str, source: Path, sha: str) -> str:
+    """Fast-forward the user's ``branch`` to ``sha`` (fetched from ``source``). Returns the
+    commit it was at. Raises GitError, changing nothing, unless ``branch`` is checked out with
+    no uncommitted changes to tracked files and ``sha`` contains it."""
+    current = git("branch", "--show-current", cwd=repo, check=False)
+    if current != branch:
+        raise GitError(f"it is on {current or 'a detached HEAD'!s}, not {branch}")
+    if git("status", "--porcelain", "--untracked-files=no", cwd=repo, check=False):
+        raise GitError("it has uncommitted changes")
+    before = git("rev-parse", "HEAD", cwd=repo)
+    git("fetch", "--quiet", "--no-tags", str(source), sha, cwd=repo)
+    ahead = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", before, sha], cwd=repo, capture_output=True
+    )
+    if ahead.returncode != 0:
+        raise GitError(f"its {branch} has commits the merge doesn't include")
+    git("merge", "--ff-only", "--quiet", sha, cwd=repo)
+    return before
+
+
+def _roll_back(repo: Path, sha: str, previous: str) -> bool:
+    """Undo the fast-forward, keeping any local changes (``reset --keep``)."""
+    if git("rev-parse", "HEAD", cwd=repo, check=False) != sha:
+        return False
+    return (
+        subprocess.run(
+            ["git", "reset", "--quiet", "--keep", previous], cwd=repo, capture_output=True
+        ).returncode
+        == 0
+    )
+
+
+def run_install(command: str, cwd: Path, timeout: int, log: Path | None) -> tuple[bool, str]:
+    """Run the project's install command in ``cwd``. Returns (ok, the end of its output)."""
+    try:
+        proc = subprocess.run(
+            ["/bin/bash", "-c", command],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+        )
+        output, ok = proc.stdout + proc.stderr, proc.returncode == 0
+        status = f"exit {proc.returncode}"
+    except subprocess.TimeoutExpired as exc:
+        output = _text(exc.stdout) + _text(exc.stderr)
+        ok, status = False, f"timed out after {timeout}s"
+    if log is not None:
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(f"$ {command}\n{output}\n[{status}]\n", encoding="utf-8")
+    tail = "\n".join(output.rstrip().splitlines()[-INSTALL_TAIL:])
+    return ok, f"[{status}]\n```\n{tail}\n```" if tail else f"[{status}]"
+
+
+def _text(data: bytes | str | None) -> str:
+    if data is None:
+        return ""
+    return data.decode("utf-8", "replace") if isinstance(data, bytes) else data
+
+
+def _push(ws: Workspace, default: str, branch: str, message: str) -> str:
+    """Push ``default`` to GitHub. When GitHub moved meanwhile, merge it in and retry once."""
+    for attempt in (1, 2):
+        proc = subprocess.run(
+            ["git", "push", "--quiet", "origin", f"{default}:{default}"],
+            cwd=ws.path,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        )
+        if proc.returncode == 0:
+            return git("rev-parse", "HEAD", cwd=ws.path)
+        err = (proc.stderr or proc.stdout).strip()
+        rejected = "non-fast-forward" in err or "rejected" in err or "fetch first" in err
+        if attempt == 2 or not rejected:
+            raise DeliveryError(
+                f"pushing {default} to GitHub failed: {err}. The merge is in your checkout "
+                "if it was updated; push it yourself."
+            )
+        target = _fetch(ws, "origin", default)
+        merged = subprocess.run(
+            ["git", "merge", "--no-verify", "--quiet", "--no-edit", target],
+            cwd=ws.path,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        if merged.returncode != 0:
+            git("merge", "--abort", cwd=ws.path, check=False)
+            raise DeliveryError(
+                f"{default} changed on GitHub while delivering and conflicts with {branch}. "
+                "Nothing was pushed; your checkout has the merge if it was updated."
+            )
+    raise AssertionError("unreachable")
 
 
 def commits_ahead(ws: Workspace, base: str) -> int | None:
@@ -169,6 +310,6 @@ def _explain_push(exc: GitError, branch: str) -> str:
     if "non-fast-forward" in msg or "rejected" in msg:
         return (
             f"{msg}\nThe branch {branch} was rewritten (e.g. by `factory retry --from`). "
-            "The factory never force-pushes: delete the old branch, then retry `deliver`."
+            "The factory never force-pushes: delete the old branch, then retry."
         )
     return msg

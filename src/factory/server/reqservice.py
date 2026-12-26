@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from factory.git.delivery import DeliveryResult, GitHubClient, deliver
+from factory.git.delivery import DeliveryResult, deliver
 from factory.git.repo import GitError, Workspace, create_workspace, git, github_slug
 from factory.requirements.diff import diff
 from factory.requirements.generate import YAML_NAME
@@ -169,9 +170,9 @@ def save_outside_task(
     rel: str,
     name: str,
     scene: dict[str, Any],
-    github: GitHubClient,
 ) -> DeliveryResult | None:
-    """Layout edits made while browsing the default branch: a req-layout branch + draft PR."""
+    """Layout edits made while browsing the default branch: committed on a req-layout branch
+    and merged into the default branch right away, like a task (§22; no install)."""
     branch = f"{branch_prefix}req-layout-{project_id}"
     ws_path = workspace_dir / f"req-layout-{project_id}"
     if (ws_path / ".git").exists():
@@ -181,21 +182,25 @@ def save_outside_task(
             repo, ws_path, branch, default_branch, remote if github_slug(remote) else None
         )
     try:
-        saved = save_in_workspace(ws, rel, name, scene, None)
-    except ReqError as exc:
-        raise ReqError(
-            f"{exc} on the branch the factory starts from ({default_branch} on "
-            "GitHub when the repo has a remote): push your requirements first"
-        ) from exc
-    if saved is None:
-        return None
-    return deliver(
-        ws,
-        branch=branch,
-        default_branch=default_branch,
-        branch_prefix=branch_prefix,
-        github_repo=github_slug(remote),
-        title="docs(requirements): adjust diagram layout",
-        body="Layout changes made in the factory dashboard's requirements editor.",
-        github=github,
-    )
+        try:
+            saved = save_in_workspace(ws, rel, name, scene, None)
+        except ReqError as exc:
+            raise ReqError(
+                f"{exc} on the branch the factory starts from ({default_branch} on "
+                "GitHub when the repo has a remote): push your requirements first"
+            ) from exc
+        if saved is None:
+            return None
+        return deliver(
+            ws,
+            branch=branch,
+            default_branch=default_branch,
+            branch_prefix=branch_prefix,
+            project_path=repo,
+            github_repo=github_slug(remote),
+            message="docs(requirements): adjust diagram layout\n\n"
+            "Layout changes made in the factory dashboard's requirements editor.\n",
+        )
+    finally:
+        # the next edit starts again from the (now updated) default branch
+        shutil.rmtree(ws_path, ignore_errors=True)

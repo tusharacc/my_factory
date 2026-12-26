@@ -20,21 +20,19 @@ from factory.pipeline.engine import Engine
 from factory.server import app as server_app
 from factory.server.app import create_app
 from factory.server.runner import TaskRunner
-from tests.conftest import FakeGitHub, FakeIssues, sh
+from tests.conftest import FakeIssues, sh
 from tests.integration.test_engine import REQ_FILE, REQ_V1, TRIAGE_BUG, Fakes, step
 
 
 class Harness:
-    def __init__(self, home: FactoryPaths, db: Database, gh: FakeGitHub) -> None:
+    def __init__(self, home: FactoryPaths, db: Database) -> None:
         self.fakes = Fakes().happy()
-        self.gh = gh
 
         def factory(d: Database, p: FactoryPaths, on: Any) -> Engine:
             return Engine(
                 db=d,
                 paths=p,
                 backends=self.fakes.registry(),
-                github=gh,
                 runtime=HostRuntime(),
                 on_event=on,
             )
@@ -52,7 +50,6 @@ class Harness:
             self.runner.paths,
             db=self.runner.db,
             runner=self.runner,
-            github=self.gh,
             poll_s=0.01,
             watcher=self.watcher,
             issues=self.issues,
@@ -91,8 +88,8 @@ def local_repo_elsewhere(tmp_path: Path, gitenv: Path) -> Path:
 
 
 @pytest.fixture
-def h(home: FactoryPaths, db: Database, fake_github: FakeGitHub) -> Iterator[Harness]:
-    harness = Harness(home, db, fake_github)
+def h(home: FactoryPaths, db: Database) -> Iterator[Harness]:
+    harness = Harness(home, db)
     yield harness
     harness.runner.shutdown()
 
@@ -121,7 +118,7 @@ def test_dashboard_page_carries_token(
     static.mkdir()
     (static / "index.html").write_text("<html><head></head><body></body></html>")
     monkeypatch.setattr(server_app, "static_dir", lambda: static)
-    app = create_app(h.runner.paths, db=h.runner.db, runner=h.runner, github=h.gh)
+    app = create_app(h.runner.paths, db=h.runner.db, runner=h.runner)
     html = TestClient(app).get("/tasks/t-1").text
     assert f'"token": "{h.token}"' in html
     fonts = static / "excalidraw-assets" / "fonts"
@@ -147,9 +144,7 @@ class _Docker(Docker):
 def test_project_image_status(
     h: Harness, gh_repo: Path, built: bool | None, expect: bool | None
 ) -> None:
-    app = create_app(
-        h.runner.paths, db=h.runner.db, runner=h.runner, github=h.gh, docker=_Docker(built)
-    )
+    app = create_app(h.runner.paths, db=h.runner.db, runner=h.runner, docker=_Docker(built))
     client = TestClient(app, headers={"X-Factory-Token": h.token})
     pid = client.post("/api/projects", json={"path": str(gh_repo)}).json()["id"]
     img = client.get(f"/api/projects/{pid}/image").json()
@@ -220,7 +215,7 @@ def test_task_runs_in_background_to_done(h: Harness, gh_repo: Path) -> None:
     t = h.new_task(p["id"], "Fix add()")
     h.wait()
     d = h.get(f"/api/tasks/{t['id']}")
-    assert d["status"] == "done" and d["pr_url"]
+    assert d["status"] == "done" and d["delivery_url"].startswith("https://github.com/o/r/commit/")
     assert [s["stage"] for s in d["stages"]][:2] == ["triage", "implement"]
     assert d["base"] and d["running_here"] is False
     assert h.get(f"/api/tasks/{t['id']}/artifact/triage")["size"] == "bug"
@@ -277,14 +272,9 @@ def test_answer_retry_and_failure(h: Harness, gh_repo: Path) -> None:
     assert h.get(f"/api/tasks/{t['id']}")["status"] == "done"
     assert h.client.post(f"/api/tasks/{t['id']}/approve").status_code == 409
 
-    h.post(f"/api/tasks/{t['id']}/retry", {"from_stage": "verify"})
-    h.wait()
-    d = h.get(f"/api/tasks/{t['id']}")
-    assert d["status"] == "done"
-    assert any(s["status"] == "superseded" for s in d["all_stages"])
-    assert (
-        h.client.post(f"/api/tasks/{t['id']}/retry", json={"from_stage": "nope"}).status_code == 409
-    )
+    # merged: final, follow-up work is a new task
+    r = h.client.post(f"/api/tasks/{t['id']}/retry", json={"from_stage": "verify"})
+    assert r.status_code == 409 and "already merged" in r.text
 
 
 # --------------------------------------------------------------- requirements
@@ -298,16 +288,18 @@ def _medium(h: Harness, gh_repo: Path) -> tuple[str, str]:
     return p["id"], t["id"]
 
 
-def test_requirements_appear_once_their_pull_request_is_merged(
+def test_requirements_merged_on_github_appear_locally_too(
     h: Harness, gh_repo: Path, home: FactoryPaths, tmp_path: Path
 ) -> None:
     pid, tid = _medium(h, gh_repo)
     url = f"/api/projects/{pid}/requirements"
     assert h.get(url)["exists"] is False
-    # the PR merges on GitHub: its requirements land on origin/main, not on the local main
+    # they reach GitHub's main some other way (e.g. a merge while the checkout was dirty)
     other = tmp_path / "other"
     sh("git", "clone", "--quiet", "https://github.com/o/r.git", str(other), cwd=tmp_path)
-    shutil.copytree(home.workspaces / tid / "docs" / "requirements", other / "docs" / "requirements")
+    shutil.copytree(
+        home.workspaces / tid / "docs" / "requirements", other / "docs" / "requirements"
+    )
     sh("git", "add", "-A", cwd=other)
     sh("git", "commit", "--quiet", "-m", "merge requirements", cwd=other)
     sh("git", "push", "--quiet", "origin", "main", cwd=other)
@@ -321,7 +313,7 @@ def test_requirements_review_edit_and_approve(
     pid, tid = _medium(h, gh_repo)
     d = h.get(f"/api/tasks/{tid}")
     assert d["status"] == "awaiting_approval" and d["approval"]["affected"] == ["UC-001"]
-    # main has none yet: the page points at the task that wrote them (until its PR is merged)
+    # main has none yet: the page points at the task that wrote them (until it is merged)
     main = h.get(f"/api/projects/{pid}/requirements")
     assert main["exists"] is False
     assert [(x["id"], x["status"]) for x in main["pending"]] == [(tid, "awaiting_approval")]
@@ -376,10 +368,8 @@ def test_requirements_review_edit_and_approve(
     h.post(f"/api/tasks/{tid}/approve")
     h.wait()
     assert h.get(f"/api/tasks/{tid}")["status"] == "done"
-    # the moved use case survived to the delivered branch
-    out = json.loads(
-        (home.workspaces / tid / "docs/requirements/diagrams/use-case.excalidraw").read_text()
-    )
+    # the moved use case survived the merge (the clean checkout was fast-forwarded)
+    out = json.loads((gh_repo / "docs/requirements/diagrams/use-case.excalidraw").read_text())
     moved = next(e for e in out["elements"] if e["id"] == "uc:UC-001")
     orig = next(e for e in scene["elements"] if e["id"] == "uc:UC-001")
     assert moved["x"] == orig["x"]
@@ -451,10 +441,17 @@ def test_requirements_on_default_branch_and_layout_branch(
         f"/api/projects/{p['id']}/requirements/diagrams/use-case.excalidraw", json=scene
     )
     assert r.status_code == 200, r.text
-    assert r.json()["saved"] and r.json()["kind"] == "pr"
-    assert h.gh.created[0]["head"] == f"factory/req-layout-{p['id']}"
-    # the user's checkout is untouched
+    assert r.json()["saved"] and r.json()["kind"] == "merged"
+    bare = gh_repo.parent / "github" / "o" / "r.git"
+    head = sh("git", "rev-parse", "main", cwd=bare)
+    assert r.json()["where"] == f"https://github.com/o/r/commit/{head}"
+    assert sh("git", "log", "-1", "--format=%s", "main", cwd=bare) == (
+        "docs(requirements): adjust diagram layout"
+    )
+    # the clean checkout came along; the layout workspace is gone
+    assert sh("git", "rev-parse", "HEAD", cwd=gh_repo) == head
     assert sh("git", "status", "--porcelain", cwd=gh_repo) == ""
+    assert not (home.workspaces / f"req-layout-{p['id']}").exists()
 
 
 def test_analyze_endpoint(h: Harness, gh_repo: Path) -> None:
@@ -531,7 +528,7 @@ def test_watch_toggle_watcher_status_and_issue_links(
             return []
 
     watcher = Watcher(h.runner.db, h.runner.paths, Issues())  # type: ignore[arg-type]
-    app = create_app(h.runner.paths, db=h.runner.db, runner=h.runner, github=h.gh, watcher=watcher)
+    app = create_app(h.runner.paths, db=h.runner.db, runner=h.runner, watcher=watcher)
     with TestClient(app, headers={"X-Factory-Token": h.token}) as client:
         assert polled.wait(5)
         status = client.get("/api/watcher").json()

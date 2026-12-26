@@ -14,6 +14,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -44,7 +45,7 @@ from factory.core.models import (
 from factory.core.paths import FactoryPaths
 from factory.core.projects import detect_stack
 from factory.core.tasks import APPROVAL_STAGE, emit
-from factory.git.delivery import DeliveryError, GhCli, GitHubClient, deliver
+from factory.git.delivery import DeliveryError, deliver
 from factory.git.repo import GitError, Workspace, base_ref, create_workspace, github_slug
 from factory.learning import feedback as lessons_store
 from factory.learning import memory as project_memory
@@ -100,7 +101,6 @@ class Engine:
     db: Database
     paths: FactoryPaths
     backends: BackendRegistry = field(default_factory=BackendRegistry.from_env)
-    github: GitHubClient = field(default_factory=GhCli)
     on_event: Any = None  # optional callable(str) for live progress output
     # None = chosen per project from config (runtime.mode: container | host)
     runtime: Runtime | None = None
@@ -619,6 +619,7 @@ class Engine:
             branch = task.branch or ctx.ws.current_branch()
             default = project.default_branch or "main"
             remote = project.remote
+            project_path = Path(project.path)
             title_fallback = task.title
         try:
             summary = self._stage(
@@ -629,46 +630,68 @@ class Engine:
                 extra={"history": history},
             )
             assert isinstance(summary, DeliverySummary)
-            title, body = summary.pr_title, summary.pr_body
+            title, body = summary.commit_title, summary.commit_body
             notes = summary.memory_notes
         except (StageFailed, _Wait):
             title, body = title_fallback, "\n".join(f"- {h}" for h in history)
             notes = []
-        body += "\n\n" + self._factory_report(ctx)
+        report = self._factory_report(ctx)
+        closes = ""
         with self.db.session() as s:
             link = self._task(s, ctx.task_id).github_link
             if link is not None and link.repo == github_slug(remote):
-                body = f"Closes #{link.issue_number}\n\n{body}"  # GitHub links and closes it
-        # kept for every delivery: a local-only repo has no PR to hold the description
+                closes = f"\nCloses #{link.issue_number}"  # GitHub closes it on the push
+        message = f"{title}\n\n{body}\n\nFactory task {ctx.task_id} ({branch}).{closes}\n"
+        # kept for every delivery: the full description, with the factory's report
         (self.paths.tasks / ctx.task_id / DELIVERY_FILE).write_text(
-            f"# {title}\n\n{body}\n", encoding="utf-8"
+            f"# {title}\n\n{body}\n\n{report}\n", encoding="utf-8"
+        )
+        base = base_ref(ctx.ws, default)
+        # kept after the workspace is gone: the dashboard shows the task's changes from it
+        (self.paths.tasks / ctx.task_id / CHANGES_FILE).write_text(
+            ctx.ws.diff(base), encoding="utf-8"
         )
         result = deliver(
             ctx.ws,
             branch=branch,
             default_branch=default,
             branch_prefix=ctx.cfg.branch_prefix,
+            project_path=project_path,
             github_repo=github_slug(remote),
-            title=title,
-            body=body,
-            github=self.github,
-            base=base_ref(ctx.ws, default),
+            message=message,
+            install=ctx.cfg.commands.install,
+            install_timeout=ctx.cfg.pipeline.install_timeout_s,
+            install_log=self.paths.tasks / ctx.task_id / INSTALL_LOG,
+            base=base,
         )
         with self.db.session() as s:
             task = self._task(s, ctx.task_id)
-            task.pr_url = result.url or None
+            task.delivery_url = result.url or None
             task.status = TaskStatus.DONE
             task.current_stage = None
             if result.kind == "none":
-                # nothing to review: the findings are the result (the issue gets them too)
+                # nothing to merge: the findings are the result (the issue gets them too)
                 emit(s, task, "task.done", url=None, kind="none", title=title, summary=body)
             else:
-                emit(s, task, "task.done", url=result.url, kind=result.kind)
-        self._say(
-            "✔ done: no code changes were needed"
-            if result.kind == "none"
-            else f"✔ delivered: {result.url}"
-        )
+                emit(
+                    s,
+                    task,
+                    "task.done",
+                    url=result.url,
+                    kind=result.kind,
+                    commit=result.commit,
+                    branch=default,
+                    install=ctx.cfg.commands.install if result.installed else None,
+                    notes=result.notes,
+                )
+        if result.kind == "none":
+            self._say("✔ done: no code changes were needed")
+        else:
+            self._say(f"✔ delivered: {result.url}")
+            for note in result.notes:
+                self._say(f"  • {note}")
+        # nothing waits for a review any more: the workspace has served its purpose
+        shutil.rmtree(self.paths.workspaces / ctx.task_id, ignore_errors=True)
         self._learn(ctx, title_fallback, notes)
 
     def _learn(self, ctx: _Ctx, title: str, notes: list[str]) -> None:
@@ -976,7 +999,7 @@ def _normalize(stage: str, artifact: Artifact) -> Artifact:
     if isinstance(artifact, TriageReport) and not artifact.clear and not artifact.questions:
         artifact.questions = [f"The task is unclear: {artifact.summary} Please clarify."]
     if stage == "deliver-summary":
-        artifact.questions = []  # the PR summary never blocks delivery
+        artifact.questions = []  # the merge message never blocks delivery
     return artifact
 
 
@@ -997,6 +1020,8 @@ class _Ctx:
 
 
 DELIVERY_FILE = "delivery.md"  # in ~/.factory/tasks/<id>/
+CHANGES_FILE = "changes.diff"  # the task's diff against its base, saved before the merge
+INSTALL_LOG = "install.log"  # the project's install command after the merge (§22)
 
 GAP_TITLE = {
     "contradiction": "Docs contradict the code",

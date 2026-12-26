@@ -127,8 +127,8 @@ class AnalystReport(Artifact):
 
 
 class DeliverySummary(Artifact):
-    pr_title: str = Field(max_length=120)
-    pr_body: str
+    commit_title: str = Field(max_length=120)
+    commit_body: str
     memory_notes: list[str] = Field(
         default=[],
         description="0-5 durable facts about the project worth remembering for future tasks "

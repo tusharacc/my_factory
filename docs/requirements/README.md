@@ -2,9 +2,9 @@
 
 # Requirements: My Factory
 
-A local multi-LLM software factory that turns tasks into reviewed draft PRs and living requirements
+A local multi-LLM software factory that turns tasks into reviewed changes merged into the default branch, and living requirements
 
-Version 1. Diagram: [use-case.excalidraw](diagrams/use-case.excalidraw). Open `.excalidraw` files at excalidraw.com or in the factory dashboard.
+Version 2. Diagram: [use-case.excalidraw](diagrams/use-case.excalidraw). Open `.excalidraw` files at excalidraw.com or in the factory dashboard.
 
 ## Actors
 
@@ -20,7 +20,7 @@ Version 1. Diagram: [use-case.excalidraw](diagrams/use-case.excalidraw). Open `.
 | ID | Title | Primary actor | Status |
 |---|---|---|---|
 | [UC-001](use-cases/UC-001.md) | Register a project | Developer | active |
-| [UC-002](use-cases/UC-002.md) | Run a coding task to a draft PR | Developer | active |
+| [UC-002](use-cases/UC-002.md) | Run a coding task to a merged change | Developer | active |
 | [UC-003](use-cases/UC-003.md) | Answer an agent's question | Developer | active |
 | [UC-004](use-cases/UC-004.md) | Approve or revise requirements | Developer | active |
 | [UC-005](use-cases/UC-005.md) | Reverse-engineer a project's requirements | Developer | active |

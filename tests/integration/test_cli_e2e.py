@@ -25,7 +25,7 @@ review:
 verify:
   - artifact: {verdict: pass, results: [{criterion_id: AC1, status: PASS}]}
 foreman:
-  - artifact: {pr_title: "fix: add", pr_body: "body"}
+  - artifact: {commit_title: "fix: add", commit_body: "body"}
 """
 
 
@@ -50,7 +50,7 @@ def test_full_cli_flow(scripted: None, local_repo: Path, monkeypatch: pytest.Mon
 
     r = runner.invoke(app, ["answer", task_id, "app.py"])
     assert r.exit_code == 0, r.output
-    assert "done" in r.output and "local branch factory/" in r.output
+    assert "merged" in r.output and "local main " in r.output
 
     st = runner.invoke(app, ["status", task_id])
     assert "verify-1" in st.output and "done" in st.output
@@ -92,16 +92,16 @@ def test_add_remove_and_errors(
     assert runner.invoke(app, ["remove", "zzz"]).exit_code == 1
 
 
-def test_retry_from_stage_via_cli(scripted: None, local_repo: Path, tmp_path: Path) -> None:
+def test_a_merged_task_is_not_retried_via_cli(
+    scripted: None, local_repo: Path, tmp_path: Path
+) -> None:
     f = tmp_path / "task.md"
     f.write_text("# Fix add\nIt subtracts.")
     r = runner.invoke(app, ["run", "--project", str(local_repo), "--file", str(f), "--size", "bug"])
     task_id = r.output.split()[0]
     runner.invoke(app, ["answer", task_id, "app.py"])
     r = runner.invoke(app, ["retry", task_id, "--from", "verify"])
-    assert r.exit_code == 0, r.output
-    assert "done" in r.output
-    assert runner.invoke(app, ["retry", task_id, "--from", "bogus"]).exit_code == 1
+    assert r.exit_code == 1 and "already merged" in r.output
     assert "No projects" not in runner.invoke(app, ["projects"]).output
 
 
@@ -130,7 +130,7 @@ analyst:
       gaps:
         - {kind: outdated, where: "docs/old.md", detail: "describes a removed export"}
 foreman:
-  - artifact: {pr_title: "docs: requirements", pr_body: "body"}
+  - artifact: {commit_title: "docs: requirements", commit_body: "body"}
 """
 
 
@@ -169,15 +169,15 @@ def test_analyze_approve_and_revise_via_cli(
 
     r = runner.invoke(app, ["approve", task_id])
     assert r.exit_code == 0, r.output
-    assert "done" in r.output
+    assert "merged" in r.output
     assert "description (incl. factory report):" in r.output
     note = (home.tasks / task_id / "delivery.md").read_text()
     # the latest analysis wins (the revised one)
     assert "**Documentation gaps** (1)" in note and "removed export" in note
     assert "maximum operand" not in note
     assert runner.invoke(app, ["approve", task_id]).exit_code == 1
-    branch = sh("git", "branch", "--list", "factory/*", cwd=local_repo).strip(" *")
-    files = sh("git", "ls-tree", "-r", "--name-only", branch, cwd=local_repo)
+    # merged into the local main (the checkout was clean, on main)
+    files = sh("git", "ls-tree", "-r", "--name-only", "main", cwd=local_repo)
     assert "docs/requirements/diagrams/use-case.excalidraw" in files
 
 

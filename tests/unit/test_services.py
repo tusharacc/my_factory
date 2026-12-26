@@ -28,7 +28,7 @@ from factory.core.tasks import (
 from factory.git.delivery import DeliveryError, deliver
 from factory.git.repo import GitError, Workspace, default_branch, github_slug, toplevel
 from factory.metering import candidates, near_cap, over_cap, used_today
-from tests.conftest import FakeGitHub, sh
+from tests.conftest import sh
 
 
 @pytest.fixture
@@ -214,28 +214,17 @@ class TestGitHelpers:
             toplevel(tmp_path)
 
     def test_delivery_refuses_default_branch(self, local_repo: Path) -> None:
-        with pytest.raises(DeliveryError, match="never 'main'"):
-            deliver(
-                Workspace(local_repo),
-                branch="main",
-                default_branch="main",
-                branch_prefix="factory/",
-                github_repo=None,
-                title="t",
-                body="b",
-                github=FakeGitHub(),
-            )
-        with pytest.raises(DeliveryError, match="only factory/"):
-            deliver(
-                Workspace(local_repo),
-                branch="feature/x",
-                default_branch="main",
-                branch_prefix="factory/",
-                github_repo=None,
-                title="t",
-                body="b",
-                github=FakeGitHub(),
-            )
+        for branch in ("main", "feature/x"):
+            with pytest.raises(DeliveryError, match="only factory/"):
+                deliver(
+                    Workspace(local_repo),
+                    branch=branch,
+                    default_branch="main",
+                    branch_prefix="factory/",
+                    project_path=local_repo,
+                    github_repo=None,
+                    message="m",
+                )
 
 
 def test_stack_falls_back_to_source_files(tmp_path: Path) -> None:

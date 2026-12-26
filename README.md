@@ -1,8 +1,8 @@
 # My Factory
 
-A local, multi-LLM software factory. You hand it a coding task for any project on your Mac. A pipeline of role-based agents (triage → analyst → spec → implement → review → verify) runs it inside an isolated Docker container, using Claude, Codex, Gemini or a local Ollama model for each role. The result is a reviewed, tested **draft pull request**, plus living requirements (use cases, use-case and sequence diagrams in Excalidraw) that are kept up to date on every iteration.
+A local, multi-LLM software factory. You hand it a coding task for any project on your Mac. A pipeline of role-based agents (triage → analyst → spec → implement → review → verify) runs it inside an isolated Docker container, using Claude, Codex, Gemini or a local Ollama model for each role. The result is a reviewed, tested change **merged into your default branch, installed and pushed**, plus living requirements (use cases, use-case and sequence diagrams in Excalidraw) that are kept up to date on every iteration.
 
-> **Status: milestone M5 (GitHub issues, Claude Code skill, restricted network).** Every task runs in its own Docker container with the real claude/codex/gemini CLIs and ends in a draft PR. Medium and large tasks first update the project's use cases and Excalidraw diagrams and wait for your approval. `factory serve` opens a live dashboard on http://127.0.0.1:4600 where you can drive all of it, and turns GitHub issues labelled `factory` into tasks for the projects you watch. See the [roadmap](#roadmap).
+> **Status: milestone M5 (GitHub issues, Claude Code skill, restricted network).** Every task runs in its own Docker container with the real claude/codex/gemini CLIs and ends merged into the default branch (then installed and pushed). Medium and large tasks first update the project's use cases and Excalidraw diagrams and wait for your approval. `factory serve` opens a live dashboard on http://127.0.0.1:4600 where you can drive all of it, and turns GitHub issues labelled `factory` into tasks for the projects you watch. See the [roadmap](#roadmap).
 
 - Requirements: [`docs/requirements/REQUIREMENTS.md`](docs/requirements/REQUIREMENTS.md)
 - Design: [`docs/design/DESIGN.md`](docs/design/DESIGN.md)
@@ -55,7 +55,7 @@ factory doctor --deep   # Docker, toolchain image, and a one-word prompt to each
 | `factory logs <task> [--stage S]` | Agent logs (secrets redacted) |
 | `factory add [PATH]` / `remove PROJECT [--purge]` / `projects` | Register, unregister, list projects. A project with task history is only unwatched by `remove`; `--purge` (the dashboard's Remove) also deletes its history and the factory's files for it, never the repository |
 | `factory approve <task>` / `revise <task> "<comments>"` | Approve the requirements, or send them back to the Analyst |
-| `factory analyze [PROJECT] [--focus AREA]` | Reverse-engineer a project's requirements, compare them with its existing documentation and list the gaps; delivered as a PR after your approval. `--focus` covers one area of a large app |
+| `factory analyze [PROJECT] [--focus AREA]` | Reverse-engineer a project's requirements, compare them with its existing documentation and list the gaps; merged after your approval. `--focus` covers one area of a large app |
 | `factory requirements check\|render [DIR]` | Validate `use-cases.yaml`, or regenerate the Markdown/diagrams after editing it by hand |
 | `factory login <backend>` / `doctor [--deep]` | Connect an LLM backend for containers / check everything |
 | `factory image build [PROJECT]` | Build (or confirm up to date) a project's image |
@@ -72,11 +72,11 @@ During development, run the CLI as `bin/factory …` (a wrapper that works even 
 triage ─► [analyst]¹ ─► [spec]² ─► implement ─► review ⇄ fix (≤3) ─► verify ⇄ fix (≤3) ─► deliver
 ```
 - **Triage** checks clarity (may ask you questions) and picks the route by size: `bug` → implement…; ¹`small` runs the Analyst when behaviour changes; ²`medium/large` run the Analyst, the **approval gate** and **spec**.
-- **Analyst** (living requirements): updates `docs/requirements/use-cases.yaml` (it edits nothing else). The factory then validates it, bumps the version and records history, and generates everything else (see below). For medium/large tasks the task stops in `awaiting_approval`: read `README.md` and `use-cases/*.md`, open `diagrams/*.excalidraw` (in the dashboard's Requirements page, or at excalidraw.com), then run `factory approve <task>` or `factory revise <task> "what to change"`. Affected use cases and their acceptance criteria flow into spec, implement, review and verify, and the PR lists them.
+- **Analyst** (living requirements): updates `docs/requirements/use-cases.yaml` (it edits nothing else). The factory then validates it, bumps the version and records history, and generates everything else (see below). For medium/large tasks the task stops in `awaiting_approval`: read `README.md` and `use-cases/*.md`, open `diagrams/*.excalidraw` (in the dashboard's Requirements page, or at excalidraw.com), then run `factory approve <task>` or `factory revise <task> "what to change"`. Affected use cases and their acceptance criteria flow into spec, implement, review and verify, and the delivery report lists them.
 - Each task works in an **isolated clone** at `~/.factory/workspaces/<task>` on branch `factory/<task>-<slug>`, based on the GitHub default branch. Your checkout is never touched.
 - Every stage's output is a JSON artifact validated against a schema; one corrective retry, then the role's **fallback backend** (auth/rate-limit errors fall back immediately; daily caps are enforced).
 - Review must use a different model than implement. Read-only stages that modify files are reverted.
-- **Deliver**: the Foreman writes the PR title/body, plus a factory report (stages, backends, open findings, PASS/FAIL table). The branch is pushed and a **draft PR** is opened with `gh`. Repos without a GitHub remote get a local branch instead. No force-push, never the default branch, never merge.
+- **Deliver** (no pull requests: these are personal projects, GitHub is storage): the Foreman writes the merge commit message, and a factory report (stages, backends, open findings, PASS/FAIL table) is kept with the task. The task branch is **merged** (`--no-ff`) into the latest default branch; your checkout is fast-forwarded if it's on that branch with no uncommitted changes; the project's `commands.install` runs there; then the branch is **pushed** and `Closes #n` closes the issue. A conflict or a failed install stops before the push (the checkout is put back). A dirty checkout is left alone: the merge is pushed anyway and the install is skipped. Never force-push. A merged task is final: follow-ups are new issues. See design §22.
 - **Containers** (default, `runtime.mode: container`): image = project base (`.factory.yaml` image → `.devcontainer` → `Dockerfile` → detected stack) + factory toolchain layer (git, private Node, pinned CLIs, non-root user). The container `factory-<task>` mounts only the task clone, the task directory, credential volumes and a per-project cache. No GitHub token and no Docker socket go in; capabilities are dropped and CPU/memory are limited. `commands.setup` runs once per container. The container is stopped while waiting for your answer, removed when done, and kept after a failure for inspection. Inside it, agents run with full autonomy.
 - **Host mode** (`runtime: {mode: host}`): no Docker; CLI guard rails instead. Codex uses its `workspace-write` sandbox; claude auto-accepts edits but may only use whitelisted tools (plus `commands.test/lint/setup`); gemini auto-accepts edits only.
 - Artifacts, prompts and logs live in `~/.factory/tasks/<task>/`.
@@ -95,9 +95,9 @@ docs/requirements/
 ```
 Use-case IDs are never reused: removed behaviour is `status: retired` (shown grey and dashed). You can rearrange or restyle the diagrams in Excalidraw and add your own notes. The next regeneration keeps those edits; new elements are placed in free space. Start a project's requirements with `factory analyze`.
 
-**Existing apps.** `factory analyze` (or *Document requirements…* on the Projects page) reads the code **and** the repo's documentation (README, `docs/`, ADRs, OpenAPI specs) and reports the gaps at the approval step and in the PR: behaviour no document describes (it is now written up as use cases), documents that contradict the code or describe removed features, and open questions only you can answer. It never edits your documents. For a large app, run it per area: `factory analyze --focus "billing"`.
+**Existing apps.** `factory analyze` (or *Document requirements…* on the Projects page) reads the code **and** the repo's documentation (README, `docs/`, ADRs, OpenAPI specs) and reports the gaps at the approval step and in the delivery report: behaviour no document describes (it is now written up as use cases), documents that contradict the code or describe removed features, and open questions only you can answer. It never edits your documents. For a large app, run it per area: `factory analyze --focus "billing"`.
 
-**GitHub issues.** `factory watch` a project (or tick the box on the Projects page) and keep `factory serve` running. Every open issue labelled `factory` becomes a task, and the factory talks to you in the issue: it comments when it picks the issue up, asks its questions there (your next comment is the answer), posts the requirements for approval (reply `/approve` or `/changes <what to change>`), and links the draft PR, which closes the issue when merged. Only comments from people with write access count. Images in the issue are handed to the agents. Removing the label before work starts cancels the task; once the PR is merged or closed, the task's workspace is cleaned up. Comments are posted with your `gh` login.
+**GitHub issues.** `factory watch` a project (or tick the box on the Projects page) and keep `factory serve` running. Every open issue labelled `factory` becomes a task, and the factory talks to you in the issue: it comments when it picks the issue up, asks its questions there (your next comment is the answer), posts the requirements for approval (reply `/approve` or `/changes <what to change>`), and reports the merge; the merge commit closes the issue. Only comments from people with write access count. Images in the issue are handed to the agents. Removing the label before work starts cancels the task; once the task is merged, its workspace is removed. Comments are posted with your `gh` login.
 
 **Claude Code.** After `factory skill install`, type `/factory <what to build or fix>` in Claude Code in any repo. The task goes to the factory and you get its id and dashboard link; `/factory status` reports on it, and Claude passes on your answers and approvals.
 
@@ -108,14 +108,14 @@ Customize an agent by copying `src/factory/agents/<role>.md` to `<repo>/.factory
 ## Configuration
 
 - **Global**: `~/.factory/config.yaml`: server port (4600), concurrency, container limits, GitHub polling, per-backend daily caps, role → backend mapping with fallbacks, `runtime` (mode, `env_passthrough`, pinned toolchain versions).
-- **Per project** (optional): `<repo>/.factory.yaml`: roles, commands (setup/test/lint), image, runtime, container limits, network policy, branch prefix, requirements path. Machine-wide keys (`server`, `github`, `limits.max_concurrent_tasks`) are rejected there.
+- **Per project** (optional): `<repo>/.factory.yaml`: roles, commands (setup/test/lint, and `install`, run in your checkout after a merge, before the push), image, runtime, container limits, network policy, branch prefix, requirements path. Machine-wide keys (`server`, `github`, `limits.max_concurrent_tasks`) are rejected there.
 
 Default roles: triage=gemini, analyst=claude, spec=claude, implement=codex, review=gemini (+claude second opinion), verify=claude, foreman=claude. Review must use a different backend from implement unless `pipeline.allow_same_review_backend: true`.
 
 Example `.factory.yaml`:
 ```yaml
 roles: { implement: { backend: claude } }
-commands: { setup: "npm ci", test: "npm test" }
+commands: { setup: "npm ci", test: "npm test", install: "./start.sh --global" }
 limits: { container: { memory: 8g } }
 network: { mode: restricted, allow: [registry.npmjs.org] }
 chat: { memory: { provider: folder } }   # chat remembers across conversations (default: none)
@@ -158,7 +158,7 @@ src/factory/
   agents/*.md         # built-in agent prompts (frontmatter + Jinja)
   backends/           # claude, codex, gemini (host mode), fake; executor
   git/repo.py         # isolated clone workspaces
-  git/delivery.py     # push + draft PR via gh (host only)
+  git/delivery.py     # merge, sync checkout, install, push (host only)
   metering.py, redact.py
   migrations/         # alembic env + versions
 tests/unit/ tests/integration/   # integration: real git repos + fake LLMs + fake GitHub
@@ -187,3 +187,4 @@ Dry-run the CLI without LLMs: `FACTORY_FAKE_SCRIPT=script.yaml factory run …` 
 | **M6** ✅ | Learning (lessons + project memory), stats (`factory stats`, Stats page), `local` code-assistant backend (live once code-assistant #13 lands), launchd service |
 | **M7** ✅ | Project chat (`factory chat`, Chat tab), project page, extensions (`factory ext`) with Archify architecture views; issue-first work (chat answers → GitHub issues, `factory issue`) |
 | **M8** ✅ | Chat memory: provider plug-ins (`none`, `folder`, `hindsight` with local Ollama), `factory memory eval`, Memory panel, `factory memory` |
+| **M9** | Merge-based delivery: merge into the default branch, install, push; no pull requests (design §22) |

@@ -385,8 +385,8 @@ def test_jobs_report_events_and_one_at_a_time(
 
 
 @pytest.fixture
-def h(home: FactoryPaths, db: Database, fake_github: Any, ext: Archify) -> Iterator[Harness]:
-    harness = Harness(home, db, fake_github)
+def h(home: FactoryPaths, db: Database, ext: Archify) -> Iterator[Harness]:
+    harness = Harness(home, db)
     yield harness
     harness.runner.shutdown()
     harness.app.state.ext_jobs.shutdown(wait=True)

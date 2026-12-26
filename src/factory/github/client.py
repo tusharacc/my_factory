@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Protocol
 from urllib.parse import urlparse
 
@@ -39,12 +39,6 @@ class Comment:
     association: str = "NONE"
 
 
-@dataclass
-class PrState:
-    state: str  # OPEN | CLOSED | MERGED
-    extra: dict[str, Any] = field(default_factory=dict)
-
-
 class IssueClient(Protocol):
     def open_issues(self, repo: str, label: str | None) -> list[Issue]:
         """Open issues (not PRs) with ``label``, or all open issues when it is None."""
@@ -56,7 +50,6 @@ class IssueClient(Protocol):
     def add_labels(self, repo: str, number: int, labels: tuple[str, ...]) -> None: ...
     def comments(self, repo: str, number: int, after: int | None) -> list[Comment]: ...
     def comment(self, repo: str, number: int, body: str) -> int: ...
-    def pr_state(self, repo: str, url: str) -> str: ...
     def download(self, url: str) -> bytes: ...
 
 
@@ -200,10 +193,6 @@ class GhIssues:
             stdin=json.dumps({"body": body}).encode(),
         )
         return int(json.loads(out)["id"])
-
-    def pr_state(self, repo: str, url: str) -> str:
-        out = self._run("pr", "view", url, "--repo", repo, "--json", "state")
-        return str(json.loads(out)["state"]).upper()
 
     def download(self, url: str) -> bytes:
         if not attachment_allowed(url):

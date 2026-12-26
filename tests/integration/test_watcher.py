@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from factory.core.paths import FactoryPaths
 from factory.core.projects import ProjectError, register, set_watched
 from factory.github.client import GitHubError, Issue
 from factory.github.watcher import Watcher, image_urls, marker
-from tests.conftest import FakeGitHub, FakeIssues, make_repo
+from tests.conftest import FakeIssues, make_repo
 from tests.integration.test_engine import FAIL, IMPL, REQ_FILE, REQ_V1, SUMMARY, TRIAGE_BUG, step
 from tests.integration.test_server import Harness
 
@@ -24,10 +25,10 @@ IMG = "https://github.com/user-attachments/assets/1111"
 class W:
     """A server harness (fake backends, background runner) plus a watcher on o/r."""
 
-    def __init__(self, home: FactoryPaths, db: Database, gh: FakeGitHub, repo: Path) -> None:
-        self.h = Harness(home, db, gh)
+    def __init__(self, home: FactoryPaths, db: Database, repo: Path) -> None:
+        self.h = Harness(home, db)
         self.gh = FakeIssues()
-        self.db, self.home = db, home
+        self.db, self.home, self.repo = db, home, repo
         with db.session() as s:
             p, _ = register(s, repo)
             set_watched(s, p.id, True)
@@ -59,13 +60,13 @@ class W:
 
 
 @pytest.fixture
-def w(home: FactoryPaths, db: Database, fake_github: FakeGitHub, gh_repo: Path) -> Iterator[W]:
-    harness = W(home, db, fake_github, gh_repo)
+def w(home: FactoryPaths, db: Database, gh_repo: Path) -> Iterator[W]:
+    harness = W(home, db, gh_repo)
     yield harness
     harness.h.runner.shutdown()
 
 
-def test_issue_with_question_answered_by_comment_becomes_a_pr(w: W) -> None:
+def test_issue_with_question_answered_by_comment_is_merged(w: W) -> None:
     w.h.fakes.gemini.script["triage"] = [
         step(artifact={**TRIAGE_BUG, "questions": ["Which function?"]}),
         step(artifact=TRIAGE_BUG),
@@ -99,15 +100,23 @@ def test_issue_with_question_answered_by_comment_becomes_a_pr(w: W) -> None:
     prompt = (w.home.tasks / t.id / "in" / "triage" / "prompt-1.md").read_text()
     assert "## Attachments" in prompt and "01.png" in prompt
 
-    assert any("Done: draft pull request https://github.com/o/r/pull/1" in b for b in w.gh.ours(7))
-    assert w.h.gh.created[0]["body"].startswith("Closes #7\n")
-
-    # merged → workspace removed, link closed, final comment; nothing more afterwards
-    (w.home.workspaces / t.id).mkdir(parents=True, exist_ok=True)
-    w.gh.prs["https://github.com/o/r/pull/1"] = "MERGED"
-    w.poll()
+    # merged and pushed: the merge commit closes the issue on GitHub
+    bare = w.repo.parent / "github" / "o" / "r.git"
+    head = subprocess.run(
+        ["git", "rev-parse", "main"], cwd=bare, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    message = subprocess.run(
+        ["git", "log", "-1", "--format=%B", "main"], cwd=bare, capture_output=True, text=True
+    ).stdout
+    assert message.rstrip().endswith("Closes #7")
+    done = w.gh.ours(7)[-1]
+    assert f"merged into `main` as [`{head[:7]}`](https://github.com/o/r/commit/{head})" in done
+    assert done.split("\n")[0].endswith("· pushed")
     assert not (w.home.workspaces / t.id).exists()
-    assert "was merged" in w.gh.ours(7)[-1]
+    # the link is closed: nothing more afterwards
+    with w.db.session() as s:
+        link = s.get(GitHubLink, t.id)
+        assert link is not None and link.closed_at is not None
     n = len(w.gh.ours(7))
     w.poll()
     assert len(w.gh.ours(7)) == n
@@ -122,11 +131,11 @@ def test_nothing_to_change_reports_the_findings_on_the_issue(w: W) -> None:
     w.issue(8, "Check the commits are pushed")
     w.poll()
     t = w.task(8)
-    assert t.status == TaskStatus.DONE and t.pr_url is None and w.h.gh.created == []
-    w.poll()  # the done comment, then the link closes (no PR to watch)
+    assert t.status == TaskStatus.DONE and t.delivery_url is None
+    w.poll()  # the done comment, then the link closes
     done = w.gh.ours(8)[-1]
     assert "finished without code changes" in done and "Close this issue" in done
-    assert SUMMARY["pr_body"].splitlines()[0] in done
+    assert SUMMARY["commit_body"].splitlines()[0] in done
     n = len(w.gh.ours(8))
     w.poll()
     assert len(w.gh.ours(8)) == n
@@ -250,3 +259,31 @@ def test_image_urls_only_from_github() -> None:
         IMG,
         "https://private-user-images.githubusercontent.com/1/2.png?jwt=x",
     ]
+
+
+def test_merged_comment_for_every_kind() -> None:
+    from factory.github.watcher import merged_comment
+
+    sha = "abcdef1234567890"
+    merged = merged_comment(
+        "t-1",
+        {
+            "kind": "merged",
+            "branch": "main",
+            "commit": sha,
+            "url": f"https://github.com/o/r/commit/{sha}",
+            "install": "./start.sh",
+            "notes": ["Your checkout wasn't updated: it has uncommitted changes"],
+        },
+    )
+    assert merged.startswith(
+        f"✅ **t-1** merged into `main` as [`abcdef1`](https://github.com/o/r/commit/{sha})"
+    )
+    assert "installed with `./start.sh` · pushed" in merged
+    assert merged.endswith("\n\n- Your checkout wasn't updated: it has uncommitted changes")
+    local = merged_comment("t-1", {"kind": "local", "commit": sha, "url": "local main abcdef1"})
+    assert local == "✅ **t-1** merged into `main` as `abcdef1`"
+    branch = merged_comment(
+        "t-1", {"kind": "branch", "url": "local branch factory/x", "notes": "x"}
+    )
+    assert branch == "✅ **t-1** is done: local branch factory/x"

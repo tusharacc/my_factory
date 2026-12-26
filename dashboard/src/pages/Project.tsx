@@ -19,7 +19,7 @@ function Overview({ p }: { p: ProjectDetail }) {
         <dt>Languages</dt><dd>{p.stack.join(", ") || "not detected"}</dd>
         <dt>Default branch</dt><dd><code>{p.default_branch ?? "main"}</code></dd>
         <dt>Delivers to</dt>
-        <dd>{p.github ? `pull requests on GitHub ${p.github}` : "a local branch (no GitHub remote)"}</dd>
+        <dd>{p.github ? `merged into ${p.default_branch ?? "main"}, installed, pushed to GitHub ${p.github}` : `merged into the local ${p.default_branch ?? "main"} (no GitHub remote)`}</dd>
         <dt>GitHub issues</dt><dd>{p.watched ? "watched: labelled issues become tasks" : "not watched"}</dd>
       </dl>
       <h3>Tasks</h3>

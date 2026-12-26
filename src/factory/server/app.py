@@ -75,7 +75,7 @@ from factory.core.tasks import (
 )
 from factory.extensions import signing
 from factory.extensions.jobs import ExtJobs
-from factory.git.delivery import GhCli, GitHubClient
+from factory.git.delivery import DeliveryError
 from factory.git.repo import (
     GitError,
     Workspace,
@@ -95,7 +95,7 @@ from factory.github.client import GhIssues, GitHubError, IssueClient
 from factory.github.watcher import Watcher
 from factory.metering import history, used_today
 from factory.pipeline.actions import forget_files, retry_task
-from factory.pipeline.engine import DELIVERY_FILE
+from factory.pipeline.engine import CHANGES_FILE, DELIVERY_FILE
 from factory.requirements.docs import analysis_text
 from factory.requirements.generate import YAML_NAME
 from factory.server import reqservice as rs
@@ -231,7 +231,7 @@ def task_summary(t: Task) -> dict[str, Any]:
         "project": t.project.name,
         "current_stage": t.current_stage,
         "branch": t.branch,
-        "pr_url": t.pr_url,
+        "delivery_url": t.delivery_url,
         "source": t.source,
         "issue": (
             {
@@ -322,7 +322,6 @@ def create_app(
     *,
     db: Database | None = None,
     runner: TaskRunner | None = None,
-    github: GitHubClient | None = None,
     poll_s: float = 0.7,
     docker: Docker | None = None,
     watcher: Watcher | None = None,
@@ -335,7 +334,6 @@ def create_app(
     db.migrate()
     cfg = load_config(paths)
     runner = runner or TaskRunner(db, paths, max_workers=cfg.limits.max_concurrent_tasks)
-    gh = github or GhCli()
     docker = docker or Docker()
     token = ensure_token(paths)
     chats = chats or ChatService(db, paths)
@@ -773,7 +771,7 @@ def create_app(
 
     @app.get("/api/tasks/{ref}/delivery", response_class=PlainTextResponse)
     def delivery(ref: str, s: Any = S) -> str:
-        """The pull request title and description (Markdown), also for local deliveries."""
+        """The merge commit message and the factory report (Markdown)."""
         f = paths.tasks / _task(s, ref).id / DELIVERY_FILE
         if not f.exists():
             raise HTTPException(404, "not delivered yet")
@@ -784,9 +782,10 @@ def create_app(
         t = _task(s, ref)
         base = task_detail(t)["base"]
         ws = paths.workspaces / t.id
-        if not base or not (ws / ".git").exists():
-            return ""
-        return Workspace(ws).diff(base)
+        if base and (ws / ".git").exists() and t.status != TaskStatus.DONE:
+            return Workspace(ws).diff(base)
+        saved = paths.tasks / t.id / CHANGES_FILE  # a merged task's workspace is gone
+        return saved.read_text(encoding="utf-8") if saved.exists() else ""
 
     @app.get("/api/tasks/{ref}/logs")
     def logs(ref: str, stage: str | None = None, s: Any = S) -> list[dict[str, str]]:
@@ -871,17 +870,22 @@ def create_app(
         src, p = _source(s, ref, task, at)
         try:
             snap = rs.snapshot(src)
-            if not snap["exists"] and not task and not at and github_slug(p.remote):
-                # A merged pull request lands on GitHub's branch, not the local one: if a task
-                # has requirements waiting, fast-forward the local branch (never merges or
-                # forces; refuses when it can't) and look again.
-                if _pending_requirements(p, src.rel):
-                    try:
-                        moved = update_local_branch(Path(p.path), p.default_branch or "main")
-                    except GitError:
-                        moved = 0
-                    if moved:
-                        snap = rs.snapshot(src)
+            # A task merged while your checkout couldn't be updated lands on GitHub's branch,
+            # not the local one: if a task has requirements waiting, fast-forward the local
+            # branch (never merges or forces; refuses when it can't) and look again.
+            if (
+                not snap["exists"]
+                and not task
+                and not at
+                and github_slug(p.remote)
+                and _pending_requirements(p, src.rel)
+            ):
+                try:
+                    moved = update_local_branch(Path(p.path), p.default_branch or "main")
+                except GitError:
+                    moved = 0
+                if moved:
+                    snap = rs.snapshot(src)
         except rs.ReqError as exc:
             raise HTTPException(422, str(exc)) from exc
         snap["versions"] = rs.versions(Path(p.path), p.default_branch or "main", src.rel)
@@ -890,15 +894,22 @@ def create_app(
         return snap
 
     def _pending_requirements(p: Project, rel: str) -> list[dict[str, Any]]:
-        """Tasks whose requirements aren't on the default branch yet: delivered (their PR is
-        waiting to be merged) or still running, with the file in their workspace."""
+        """Tasks whose requirements aren't on the default branch yet: still running (or
+        waiting), with the file in their workspace. A delivered task's workspace is gone."""
         out = []
         for t in sorted(p.tasks, key=lambda t: t.created_at, reverse=True):
             if t.status in (TaskStatus.CANCELLED, TaskStatus.FAILED):
                 continue
             if not (paths.workspaces / t.id / rel / YAML_NAME).is_file():
                 continue
-            out.append({"id": t.id, "title": t.title, "status": str(t.status), "pr_url": t.pr_url})
+            out.append(
+                {
+                    "id": t.id,
+                    "title": t.title,
+                    "status": str(t.status),
+                    "delivery_url": t.delivery_url,
+                }
+            )
         return out[:5]
 
     @app.get("/api/projects/{ref}/requirements/diff")
@@ -977,11 +988,17 @@ def create_app(
                 rel=rel,
                 name=name,
                 scene=scene,
-                github=gh,
             )
             if result is None:
                 return {"saved": False, "where": "no changes"}
-            return {"saved": True, "where": result.url, "kind": result.kind}
+            return {
+                "saved": True,
+                "where": result.url,
+                "kind": result.kind,
+                "notes": result.notes,
+            }
+        except DeliveryError as exc:
+            raise HTTPException(409, str(exc)) from exc
         except rs.ReqError as exc:
             raise HTTPException(422, str(exc)) from exc
         except GitError as exc:

@@ -399,10 +399,10 @@ A `docker.ping()` check at server start and before each task. If it fails: run `
 1. `git clone --local --no-checkout <project.path> ~/.factory/workspaces/<task>` (objects are hard-linked, so it's fast and self-contained), then `git remote set-url origin <github-url>` and `git fetch origin <default_branch>`.
 2. `git checkout -b factory/<task>-<slug> origin/<default_branch>` (based on the **remote** default branch, not the user's local, possibly dirty state).
 3. After each write stage, the engine (host) runs `git add -A && git commit -m "factory(<stage>): <summary>"` using a factory author identity (`Factory <user.email>` with a `Co-authored-by: <backend>` trailer).
-4. Delivery (host): `git push -u origin <branch>` → `gh pr create --draft --title … --body-file …` → comment on the issue. Never force-push, never push the default branch, never merge (AC-11.3).
-5. Cleanup: when the PR is merged or closed (checked by the watcher) or on `factory cleanup`, delete the workspace and task container.
+4. Delivery (host, revised 2026-12-26): merge into the default branch, sync the user's checkout, install, push. See §22. Never force-push.
+5. Cleanup: right after a successful delivery (or on `factory cleanup`), delete the workspace and task container.
 
-The user's own checkout is never touched (AC-11.1).
+While a task runs, the user's own checkout is never touched (AC-11.1); delivery may fast-forward it (§22).
 
 ---
 
@@ -591,6 +591,7 @@ The visual design is original: a dense, calm, "control room" layout. See §11.3.
 | **M5** ✅ | GitHub watcher, comments, answers, attachments, cleanup; `/factory` Claude Code skill; restricted network mode | A labelled issue → draft PR, with Q&A via comments |
 | **M6** ✅ | Learning (feedback, memory), metering caps/fallbacks/stats, `local` backend (+ code-assistant `--non-interactive` patch, tracked as code-assistant issue #13), launchd agent | Stats page; fallback on cap verified; local backend runs a triage (after #13) |
 | **M7** ✅ | Project chat (US-16); extension hook + Archify extension (US-17); project detail page; my_factory registered as a project | A chat question about my_factory is answered with `path:line` citations from a read-only container; Archify code analysis and diagram for my_factory open in the dashboard; `factory ext remove archify` leaves no trace |
+| **M9** | Merge-based delivery (ADR-21, §22): no pull requests | A labelled issue → merged into main, installed, pushed; the issue closes |
 
 Each milestone goes Developer → QA, with its own commits on a feature branch.
 
@@ -618,6 +619,7 @@ Each milestone goes Developer → QA, with its own commits on a feature branch.
 | **ADR-16** (M7) | Chat answers come from a **read-only snapshot** of the default branch (a local clone under `~/.factory/chat/<project>/repo`, mounted `:ro`), not from the user's checkout or a task workspace | Answers describe what is merged, uncommitted local edits never leak in, and the agent can't write even if a CLI's own guard fails | §19.2 |
 | **ADR-17** (M7) | Chat replies arrive **whole**, with "writing…" progress events, not token streaming | All three CLIs run in one-shot mode with a final-message file; streaming would need a per-CLI stream parser for little gain on answers that take seconds to a minute | §19.2 |
 | **ADR-18** (M7) | Optional features are **extensions**: a module under `src/factory/extensions/<name>/` listed in one registry dict, enabled in config, adding CLI commands, API routes and dashboard tabs through a small hook; the dashboard renders extension tabs generically | Archify can be tried and removed (files, outputs, image, config) without touching the core; later add-ons use the same hook | §19.3 |
+| **ADR-21** (M9) | **Merge, install, push** instead of a draft pull request: the task branch is merged into the default branch in the workspace, the user's clean checkout is fast-forwarded, `commands.install` runs there, then the default branch is pushed | Personal projects: GitHub is storage, not CI/CD or a review gate. Issues stay the record of the work; a PR only added a manual step | D2, AC-11.2–11.5 (§22) |
 | **ADR-20** (M8) | Chat memory is a **provider plug-in**: `chat/memory/providers/<name>/` plus one line in `chat/memory/registry.py`, chosen by `chat.memory.provider`. A provider can add prompt text, mount a folder into the chat container and record each exchange; the chat code only calls the interface | Memory approaches (agent-managed folder, Hindsight, later others) can be compared and swapped without touching the chat; removing one is a folder + one line | §21 |
 | **ADR-19** (M7) | Archify runs **only in its own container image** (toolchain + Chromium + the pinned release), and its HTML is served from a sandboxed origin with a per-view signed URL and `connect-src 'none'` | Archify is third-party code that runs Node scripts and writes HTML; isolation keeps it away from the host, the API token and the GitHub token | §19.4 |
 
@@ -971,3 +973,39 @@ Real model calls (about 20 per provider): it runs only when asked; tests use an 
   - an agent filling the folder with noise (instructions, cap, visible and editable);
   - recreating a running chat container when mounts change.
 
+---
+
+## 22. Merge-based delivery (ADR-21, M9, design 2026-12-26)
+
+**Why.** These are personal projects. GitHub is storage, not a CI/CD pipeline or a review gate, so a draft pull request only added a manual step. Issue-first work (§20) is unchanged: every bug and feature is still filed as an issue, and the factory still talks in the issue's comments. Only the end of a task changes.
+
+**Steps** (`git/delivery.py`, host only, under the engine's per-project lock):
+
+1. **Merge** in the task's workspace. Fetch the latest default branch (`origin/<main>`, or `local/<main>` without a GitHub remote), then `git merge --no-ff` the task branch into it. The message is the Foreman's `commit_title`/`commit_body`, `Factory task <id> (<branch>).`, and `Closes #<n>` for issue tasks.
+   - A conflict aborts the merge: the task fails with the conflicting files, and nothing changes.
+2. **Sync the user's checkout.** Fast-forward it to the merge (`fetch <workspace> <sha>` + `merge --ff-only`). This happens only when it is on the default branch, has no uncommitted changes to tracked files, and its branch is contained in the merge.
+   - Otherwise it is left alone, and a note says why.
+3. **Install.** Run `commands.install` (from the project's `.factory.yaml`, read from the checkout when the task started, so an agent can't change it) with `bash -c` in the checkout. It has a timeout (`pipeline.install_timeout_s`, default 900) and a log at `tasks/<id>/install.log`.
+   - If it fails, the checkout is moved back (`reset --keep` to the previous commit, only if it is still at the merge). Nothing is pushed, the workspace goes back to the task branch, and the task fails with the end of the output. A retry continues from there.
+   - With no synced checkout, the install is skipped, with a note ("pull and install yourself").
+4. **Push** `<main>` to `origin`.
+   - If it's rejected because GitHub moved meanwhile, fetch, merge GitHub's branch in, and retry once. The checkout is brought along if it was synced.
+   - Never force-push. GitHub closes the issue from `Closes #n`.
+5. **Clean up.** Remove the workspace right away. The task's diff is saved first to `tasks/<id>/changes.diff`, which the dashboard shows.
+
+**Without a GitHub remote** the same steps apply, minus the push. If the checkout can't be synced, the merge would be lost, so the task branch is pushed to the local repository instead (`kind: branch`, "merge it yourself").
+
+**Results.** `tasks.delivery_url` (migration 0008, renamed from `pr_url`) holds the commit URL, `local main <sha>`, `local branch <name>`, or nothing when no code changed. The `task.done` event carries `kind` (merged | local | branch | none), `commit`, `branch`, `install` and `notes`. The watcher posts "✅ merged into `main` as `abc1234` · installed with `…` · pushed" and stops following the issue.
+
+**Also changed.**
+- Layout edits saved from the requirements editor on the default branch are merged and pushed the same way, without an install. Their scratch workspace is removed afterwards.
+- A merged task can't be retried; follow-up work is a new issue or task.
+- Removed: `GhCli` (`gh pr create/edit/list`), `IssueClient.pr_state`, and the watcher's "PR merged" cleanup.
+
+**Risks.**
+- The merged result isn't re-verified when the default branch moved during the task. A conflict-free merge can still break, so the install step, which runs the project's own checks (for example `start.sh`), is the safety net.
+- The install runs code the agents wrote, on the host. That's inherent to installing it. The command itself comes from the user's checkout.
+
+**Tests**:
+- `tests/integration/test_engine.py`: merged and pushed, dirty checkout, install before push, failed install rolls back, conflict, main moved, no remote (merged / branch left), a merged task can't be retried.
+- Also the watcher, requirements and server scenarios.

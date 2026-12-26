@@ -9,7 +9,8 @@ Each poll, for every watched project with a GitHub remote:
   approval gate (AC-3.4). The factory posts as the user, so its own comments carry a hidden
   marker; only comments from people with write access count (others could steer the agents);
 - the label removed (or the issue closed) before the task started cancels it (AC-3.6);
-- once the PR is merged or closed, the task's container and workspace are removed.
+- once the task is merged (its merge commit says ``Closes #n``, so GitHub closes the issue),
+  the watcher stops following it (§22).
 
 Everything runs on the host through ``gh``; nothing here reaches a task container.
 """
@@ -41,7 +42,6 @@ from factory.core.paths import FactoryPaths
 from factory.core.tasks import TaskError, answer, approve, cancel, create_task, request_changes
 from factory.git.repo import github_slug
 from factory.github.client import GitHubError, IssueClient, attachment_allowed
-from factory.pipeline.actions import release_task
 from factory.pipeline.engine import ATTACHMENTS
 
 MARKER_RE = re.compile(r"<!--\s*factory:")
@@ -253,7 +253,7 @@ class Watcher:
             number,
             f"🏭 Picked up as **{task_id}**.{where}{note}\n\n"
             "I'll comment here when I need your input, when the requirements are ready for "
-            "your approval, and when there's a pull request.",
+            "your approval, and when it's merged.",
             result,
             mark_read=True,
         )
@@ -307,7 +307,7 @@ class Watcher:
         if status in {TaskStatus.NEEDS_INPUT, TaskStatus.AWAITING_APPROVAL}:
             self._read_replies(task_id, repo, number, result)
         elif status == TaskStatus.DONE:
-            self._check_pr(task_id, repo, number, result)
+            self._close(task_id)  # merged (or nothing to merge): nothing more to report
 
     def _progress(self, task_id: str, type_: str, p: dict[str, object]) -> str | None:
         if type_ == "task.needs_input":
@@ -323,7 +323,7 @@ class Watcher:
             gaps = int(str(p.get("gaps") or 0))
             gap_note = (
                 f"\n\nThe analysis also found {gaps} documentation gap(s); they're listed on "
-                "the dashboard and in the PR."
+                "the dashboard."
                 if gaps
                 else ""
             )
@@ -339,13 +339,11 @@ class Watcher:
                     summary = summary[: SUMMARY_MAX - 1].rsplit("\n", 1)[0] + "\n…"
                 return (
                     f"✅ **{task_id}** finished without code changes: nothing needed changing, "
-                    "so there is no pull request. What the agents found:\n\n"
+                    "so nothing was merged. What the agents found:\n\n"
                     f"{summary}\n\nClose this issue if that settles it, or reply and retry "
                     "with more detail."
                 )
-            if p.get("kind") == "pr":
-                return f"✅ Done: draft pull request {p.get('url')}"
-            return f"✅ Done: {p.get('url')}"
+            return merged_comment(task_id, p)
         if type_ == "task.failed":
             return (
                 f"✖ **{task_id}** stopped: {p.get('error')}\n\n"
@@ -400,28 +398,6 @@ class Watcher:
             self.log(f"github: {task_id}: {exc}")
             return False
 
-    def _check_pr(self, task_id: str, repo: str, number: int, result: PollResult) -> None:
-        with self.db.session() as s:
-            task = s.get(Task, task_id)
-            assert task is not None
-            url = task.pr_url
-        if not url or not url.startswith("https://"):
-            self._close(task_id)  # delivered without a PR: nothing to wait for
-            return
-        state = self.client.pr_state(repo, url)
-        if state not in {"MERGED", "CLOSED"}:
-            return
-        release_task(self.paths, task_id, self.docker)
-        self._close(task_id)
-        verb = "merged" if state == "MERGED" else "closed without merging"
-        self._post(
-            task_id,
-            repo,
-            number,
-            f"🧹 The pull request was {verb}; removed the task's workspace and container.",
-            result,
-        )
-
     # -- helpers -----------------------------------------------------------------------
 
     def _close(self, task_id: str) -> None:
@@ -471,3 +447,24 @@ class Watcher:
     @staticmethod
     def _max_event(s: Session, task_id: str) -> int | None:
         return s.scalar(select(func.max(Event.id)).where(Event.task_id == task_id))
+
+
+def merged_comment(task_id: str, p: dict[str, object]) -> str:
+    """The issue comment for a merged task (``task.done``; §22)."""
+    branch = str(p.get("branch") or "main")
+    commit = str(p.get("commit") or "")
+    url = str(p.get("url") or "")
+    kind = p.get("kind")
+    if kind == "branch":
+        head = f"✅ **{task_id}** is done: {url}"
+    else:
+        ref = f"[`{commit[:7]}`]({url})" if url.startswith("https://") else f"`{commit[:7]}`"
+        head = f"✅ **{task_id}** merged into `{branch}` as {ref}"
+    parts = [head]
+    if p.get("install"):
+        parts.append(f"installed with `{p['install']}`")
+    if kind == "merged":
+        parts.append("pushed")
+    raw = p.get("notes")
+    notes = [str(n) for n in raw] if isinstance(raw, list) else []
+    return " · ".join(parts) + "".join(f"\n\n- {n}" for n in notes)

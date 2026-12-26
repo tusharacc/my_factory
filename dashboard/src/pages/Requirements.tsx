@@ -253,13 +253,14 @@ export function RequirementsPage({ project, query }: { project: string | null; q
     setSaving(true);
     setSaved("");
     try {
-      const r = await api.put<{ saved: boolean; where: string; commit?: string; kind?: string }>(
+      const r = await api.put<{ saved: boolean; where: string; commit?: string; kind?: string; notes?: string[] }>(
         `/projects/${project}/requirements/diagrams/${diagram}${qs({ task: taskId })}`,
         canvas.current.sceneForSave(),
       );
       setDirty(false);
       setSaved(!r.saved ? "No layout changes to save."
-        : taskId ? "Saved to the task branch." : r.kind === "pr" ? `Saved: draft pull request ${r.where}` : `Saved: ${r.where}`);
+        : taskId ? "Saved to the task branch."
+        : [`Saved and merged: ${r.where}`, ...(r.notes ?? [])].join(" "));
     } catch (e) {
       setSaved("");
       setError((e as Error).message);
@@ -331,9 +332,7 @@ export function RequirementsPage({ project, query }: { project: string | null; q
                   <li key={t.id}>
                     <Link to={`/requirements/${project}?task=${t.id}`}>{t.title}</Link>{" "}
                     <code>{t.id}</code>
-                    {t.pr_url?.startsWith("http")
-                      ? <> · <a href={t.pr_url} target="_blank" rel="noreferrer">pull request #{t.pr_url.split("/").pop()}</a> waiting to be merged</>
-                      : <> · {t.status.replace(/_/g, " ")}</>}
+                    <> · {t.status.replace(/_/g, " ")}</>
                   </li>
                 ))}
               </ul>
@@ -387,7 +386,7 @@ export function RequirementsPage({ project, query }: { project: string | null; q
                 {saved && <span className="saved" role="status">{saved}</span>}
                 {editable && (
                   <button className="button is-primary" disabled={!dirty || saving} onClick={save}
-                    title={taskId ? "Commits the layout to the task branch" : "Commits the layout to a factory branch and opens a draft pull request"}>
+                    title={taskId ? "Commits the layout to the task branch" : "Commits the layout and merges it into the default branch (pushed to GitHub when there is a remote)"}>
                     {saving ? "Saving…" : "Save layout"}
                   </button>
                 )}

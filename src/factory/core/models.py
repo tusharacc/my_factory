@@ -76,7 +76,7 @@ class Task(Base):
     status: Mapped[TaskStatus] = mapped_column(String(24), default=TaskStatus.QUEUED)
     current_stage: Mapped[str | None]
     branch: Mapped[str | None]
-    pr_url: Mapped[str | None]
+    delivery_url: Mapped[str | None]  # the merge commit on GitHub, or where the work is
     container_id: Mapped[str | None]
     route: Mapped[list[Any]] = mapped_column(default=list)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
@@ -174,7 +174,7 @@ class GitHubLink(Base):
     last_comment_id: Mapped[int | None]
     # the watcher comments on the issue for each new event after this one (AC-3.3)
     last_event_id: Mapped[int | None]
-    # set once the PR was merged/closed and the workspace + container were removed
+    # set once the task is finished and the watcher has nothing more to report
     closed_at: Mapped[datetime | None]
 
     task: Mapped[Task] = relationship(back_populates="github_link")

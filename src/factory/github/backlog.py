@@ -5,7 +5,7 @@ change has its discussion and history there:
 
 - a *backlog* issue has no watch label: nothing happens until it is pulled in;
 - *starting* an issue adds the label (and watches the project); the watcher turns it into a
-  task, talks in its comments and links the draft PR (M5).
+  task, talks in its comments and reports the merge (M5, §22).
 
 Runs on the host through ``gh``; the token never reaches a container.
 """

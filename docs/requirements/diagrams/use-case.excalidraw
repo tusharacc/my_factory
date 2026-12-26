@@ -228,8 +228,8 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "UC-002\nRun a coding task to a\ndraft PR",
-      "originalText": "UC-002\nRun a coding task to a\ndraft PR",
+      "text": "UC-002\nRun a coding task to a\nmerged change",
+      "originalText": "UC-002\nRun a coding task to a\nmerged change",
       "fontSize": 16,
       "fontFamily": 1,
       "textAlign": "center",
@@ -2591,8 +2591,8 @@
       "id": "edge:A-developer>UC-003",
       "type": "arrow",
       "x": 263.8,
-      "y": 486.2,
-      "width": 831.8,
+      "y": 486.3,
+      "width": 831.9,
       "height": 266.4,
       "angle": 0,
       "strokeColor": "#1e1e1e",
@@ -2619,7 +2619,7 @@
           0
         ],
         [
-          831.8,
+          831.9,
           -266.4
         ]
       ],
@@ -2693,7 +2693,7 @@
       "id": "edge:A-developer>UC-004",
       "type": "arrow",
       "x": 263.5,
-      "y": 477.8,
+      "y": 477.9,
       "width": 168.8,
       "height": 91.3,
       "angle": 0,
@@ -3035,7 +3035,7 @@
       "id": "edge:A-developer>UC-007",
       "type": "arrow",
       "x": 264,
-      "y": 498.8,
+      "y": 498.9,
       "width": 121.5,
       "height": 0.6,
       "angle": 0,
@@ -3224,7 +3224,7 @@
       "id": "edge:A-developer>UC-008",
       "type": "arrow",
       "x": 264,
-      "y": 498.7,
+      "y": 498.8,
       "width": 444,
       "height": 0.9,
       "angle": 0,
@@ -3413,7 +3413,7 @@
       "id": "edge:A-developer>UC-009",
       "type": "arrow",
       "x": 264,
-      "y": 498.7,
+      "y": 498.8,
       "width": 791,
       "height": 1.1,
       "angle": 0,
@@ -3603,7 +3603,7 @@
       "type": "arrow",
       "x": 263.5,
       "y": 519.2,
-      "width": 171.6,
+      "width": 171.5,
       "height": 91.4,
       "angle": 0,
       "strokeColor": "#1e1e1e",
@@ -3630,7 +3630,7 @@
           0
         ],
         [
-          171.6,
+          171.5,
           91.4
         ]
       ],
@@ -3655,7 +3655,7 @@
       "x": 263.9,
       "y": 508.1,
       "width": 476,
-      "height": 115.5,
+      "height": 115.4,
       "angle": 0,
       "strokeColor": "#1e1e1e",
       "backgroundColor": "transparent",
@@ -3682,7 +3682,7 @@
         ],
         [
           476,
-          115.5
+          115.4
         ]
       ],
       "lastCommittedPoint": null,

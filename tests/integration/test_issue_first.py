@@ -29,7 +29,7 @@ from factory.github.backlog import BacklogError, split_text
 from factory.github.client import GhIssues, GitHubError
 from factory.github.watcher import size_from_labels, size_label
 from factory.server.local import LocalServer
-from tests.conftest import FakeGitHub, make_repo
+from tests.conftest import make_repo
 from tests.integration.test_chat_server import ChatHarness
 from tests.integration.test_engine import step
 from tests.unit.test_cli_m5 import FakeServer
@@ -38,8 +38,8 @@ REPO = "o/r"
 
 
 @pytest.fixture
-def ch(home: FactoryPaths, db: Database, fake_github: FakeGitHub) -> Iterator[ChatHarness]:
-    harness = ChatHarness(home, db, fake_github)
+def ch(home: FactoryPaths, db: Database) -> Iterator[ChatHarness]:
+    harness = ChatHarness(home, db)
     yield harness
     harness.runner.shutdown()
     harness.chats.shutdown()

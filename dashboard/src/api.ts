@@ -104,7 +104,8 @@ export interface TaskSummary {
   project: string;
   current_stage: string | null;
   branch: string | null;
-  pr_url: string | null;
+  /** The merge commit on GitHub (https://…), or where the work is (e.g. "local main abc1234"). */
+  delivery_url: string | null;
   source: string;
   issue: { repo: string; number: number; url: string } | null;
   route: string[];
@@ -302,8 +303,8 @@ export interface ReqSnapshot {
   changelog: string;
   versions: ReqVersion[];
   task: string | null;
-  /** Tasks whose requirements aren't on the default branch yet (e.g. a PR to merge). */
-  pending: { id: string; title: string; status: string; pr_url: string | null }[];
+  /** Tasks whose requirements aren't on the default branch yet (still running or waiting for you). */
+  pending: { id: string; title: string; status: string; delivery_url: string | null }[];
 }
 export interface ReqDiff {
   added: string[];

@@ -73,7 +73,13 @@ function eventText(e: FactoryEvent): string | null {
       return "Delivering";
     case "task.done":
       if (p.kind === "none") return "Done: no code changes were needed";
-      return `Delivered${p.url ? `: ${p.url}` : ""}`;
+      {
+        const head = p.kind === "branch" ? `Left ${p.url}` : `Merged into ${p.branch ?? "main"}${p.url ? `: ${p.url}` : ""}`;
+        const install = p.install ? ` · installed with ${p.install}` : "";
+        const pushed = p.kind === "merged" ? " · pushed" : "";
+        const notes = Array.isArray(p.notes) && p.notes.length ? ` (${p.notes.join(" ")})` : "";
+        return head + install + pushed + notes;
+      }
     case "task.failed":
       return `Failed: ${p.error ?? ""}`;
     case "task.cancelled":
@@ -489,8 +495,8 @@ function Delivery({ task }: { task: TaskDetail }) {
   }, [task.id, task.updated_at]);
   if (!text) return null;
   return (
-    <details className="brief" open={!task.pr_url}>
-      <summary>{task.pr_url?.startsWith("http") ? "Pull request description" : task.pr_url ? "Change description (for the merge or a PR)" : "What the agents found"}</summary>
+    <details className="brief" open={!task.delivery_url}>
+      <summary>{task.delivery_url ? "Merge commit message" : "What the agents found"}</summary>
       <pre className="code delivery-text">{text}</pre>
     </details>
   );
@@ -549,12 +555,12 @@ export function TaskPage({ id }: { id: string }) {
         <p className="task-state">
           <span className="status-text">{STATUS_TEXT[task.status]}</span>
           <span className="muted">updated {ago(task.updated_at)}</span>
-          {task.pr_url && (
-            task.pr_url.startsWith("http")
-              ? <a href={task.pr_url} target="_blank" rel="noreferrer">Open pull request</a>
-              : <span className="muted">Delivered to a local branch</span>
+          {task.delivery_url && (
+            task.delivery_url.startsWith("http")
+              ? <a href={task.delivery_url} target="_blank" rel="noreferrer">Merged: view commit</a>
+              : <span className="muted">Delivered: {task.delivery_url}</span>
           )}
-          {task.status === "done" && !task.pr_url && (
+          {task.status === "done" && !task.delivery_url && (
             <span className="muted">No code changes were needed: the findings are below</span>
           )}
           {task.branch && <code className="branch">{task.branch}</code>}

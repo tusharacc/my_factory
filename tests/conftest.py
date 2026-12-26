@@ -74,35 +74,9 @@ def local_repo(tmp_path: Path, gitenv: Path) -> Path:
 
 
 @dataclass
-class FakeGitHub:
-    created: list[dict[str, str]] = field(default_factory=list)
-    updated: list[dict[str, str]] = field(default_factory=list)
-    existing: str | None = None
-
-    def find_pr(self, repo: str, branch: str) -> str | None:
-        return self.existing
-
-    def create_draft_pr(self, repo: str, head: str, base: str, title: str, body: str) -> str:
-        self.created.append(
-            {"repo": repo, "head": head, "base": base, "title": title, "body": body}
-        )
-        self.existing = f"https://github.com/{repo}/pull/{len(self.created)}"
-        return self.existing
-
-    def update_pr(self, repo: str, url: str, title: str, body: str) -> None:
-        self.updated.append({"url": url, "title": title, "body": body})
-
-
-@pytest.fixture
-def fake_github() -> FakeGitHub:
-    return FakeGitHub()
-
-
-@dataclass
 class FakeIssues:
     issues: dict[str, list[Issue]] = field(default_factory=dict)
     thread: dict[tuple[str, int], list[Comment]] = field(default_factory=dict)
-    prs: dict[str, str] = field(default_factory=dict)
     files: dict[str, bytes] = field(default_factory=dict)
     fail: GitHubError | None = None
     calls: list[str] = field(default_factory=list)
@@ -171,9 +145,6 @@ class FakeIssues:
 
     def ours(self, number: int) -> list[str]:
         return [c.body for c in self.thread.get(("o/r", number), []) if "factory:" in c.body]
-
-    def pr_state(self, repo: str, url: str) -> str:
-        return self.prs.get(url, "OPEN")
 
     def download(self, url: str) -> bytes:
         if url not in self.files:

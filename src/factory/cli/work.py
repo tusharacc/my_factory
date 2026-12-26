@@ -142,12 +142,12 @@ def _after_run(paths: FactoryPaths, db: Database, task_id: str, status: TaskStat
     with db.session() as s:
         task = get_task(s, task_id)
         if status == TaskStatus.DONE:
-            if task.pr_url:
-                console.print(f"[green]✔ {task.id} done[/green] → {task.pr_url}")
+            if task.delivery_url:
+                console.print(f"[green]✔ {task.id} merged[/green] → {task.delivery_url}")
             else:
                 console.print(f"[green]✔ {task.id} done[/green]: no code changes were needed")
             note = paths.tasks / task.id / DELIVERY_FILE
-            if task.pr_url and not task.pr_url.startswith("http") and note.exists():
+            if task.delivery_url and note.exists():
                 console.print(f"  description (incl. factory report): {note}")
         elif status == TaskStatus.NEEDS_INPUT:
             console.print(f"[yellow]{task.id} is waiting for your answer:[/yellow]")
@@ -223,7 +223,7 @@ def register_commands(app: typer.Typer) -> None:
         home: HomeOpt = None,
     ) -> None:
         """Unregister a project. With task history it's only unwatched, unless --purge.
-        The repository, its branches and pull requests are never touched."""
+        The repository and its branches are never touched."""
         paths, db = _db(home)
         try:
             with db.session() as s:
@@ -454,7 +454,7 @@ def register_commands(app: typer.Typer) -> None:
         home: HomeOpt = None,
     ) -> None:
         """Reverse-engineer a project's requirements (use cases + diagrams), compare them with its
-        existing documentation and report the gaps; delivered as a draft PR after your approval."""
+        existing documentation and report the gaps; merged after your approval."""
         paths, db = _db(home)
         try:
             with db.session() as s:
@@ -510,7 +510,7 @@ def register_commands(app: typer.Typer) -> None:
                     f"  project: {task.project.name}   status: {_style(task.status)}"
                     f"   size: {task.size or '—'}"
                 )
-                result = task.pr_url or (
+                result = task.delivery_url or (
                     "no changes needed" if task.status == TaskStatus.DONE else "—"
                 )
                 console.print(f"  branch: {task.branch or '—'}   result: {result}")
