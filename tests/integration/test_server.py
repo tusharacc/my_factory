@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -295,6 +296,23 @@ def _medium(h: Harness, gh_repo: Path) -> tuple[str, str]:
     t = h.new_task(p["id"], "Add things")
     h.wait()
     return p["id"], t["id"]
+
+
+def test_requirements_appear_once_their_pull_request_is_merged(
+    h: Harness, gh_repo: Path, home: FactoryPaths, tmp_path: Path
+) -> None:
+    pid, tid = _medium(h, gh_repo)
+    url = f"/api/projects/{pid}/requirements"
+    assert h.get(url)["exists"] is False
+    # the PR merges on GitHub: its requirements land on origin/main, not on the local main
+    other = tmp_path / "other"
+    sh("git", "clone", "--quiet", "https://github.com/o/r.git", str(other), cwd=tmp_path)
+    shutil.copytree(home.workspaces / tid / "docs" / "requirements", other / "docs" / "requirements")
+    sh("git", "add", "-A", cwd=other)
+    sh("git", "commit", "--quiet", "-m", "merge requirements", cwd=other)
+    sh("git", "push", "--quiet", "origin", "main", cwd=other)
+    snap = h.get(url)
+    assert snap["exists"] and snap["requirements"]["use_cases"][0]["id"] == "UC-001"
 
 
 def test_requirements_review_edit_and_approve(
