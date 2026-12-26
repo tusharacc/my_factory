@@ -112,6 +112,11 @@ def uninstall(agents_dir: Path | None = None) -> bool:
     return True
 
 
+def kickstart() -> None:
+    """Start the loaded job now (it may have exited cleanly, which launchd doesn't restart)."""
+    _launchctl("kickstart", f"{_domain()}/{LABEL}")
+
+
 def status(agents_dir: Path | None = None) -> ServiceStatus:
     target = plist_path(agents_dir)
     proc = _launchctl("print", f"{_domain()}/{LABEL}", check=False)

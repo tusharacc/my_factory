@@ -114,7 +114,9 @@ def score(check: Check, answer: str) -> tuple[bool, list[str], list[str]]:
 
 
 def _norm(text: str) -> str:
-    return re.sub(r"\s+", " ", text.lower().replace("**", "").replace("`", ""))
+    """Lower case, no markdown; the multiplication sign counts as x (64x32)."""
+    text = text.lower().replace("**", "").replace("`", "").replace("\u00d7", "x")
+    return re.sub(r"\s+", " ", text)
 
 
 def run_eval(

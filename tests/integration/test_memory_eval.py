@@ -159,6 +159,7 @@ def test_unknown_providers_are_refused(home: FactoryPaths) -> None:
     [
         ("A **64x32** HUB75 panel on a Raspberry `Pi 4`.", True),
         ("A 64x32 hub75 panel on an RPi 4", True),
+        ("A **64\u00d732 HUB75** panel on a Raspberry Pi 4 (4 GB)", True),
         ("A 64x32 panel on a Pi 4", False),
     ],
 )
