@@ -1,0 +1,10 @@
+sequenceDiagram
+    autonumber
+    actor dev as Developer
+    participant cli as CLI
+    participant cred as containers.credentials
+    participant dk as Docker
+    dev->>cli: factory login claude
+    cli->>cred: store
+    dev->>cli: factory doctor --deep
+    cli->>dk: check images and prompts

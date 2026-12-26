@@ -1,0 +1,16 @@
+sequenceDiagram
+    autonumber
+    actor dev as Developer
+    participant eng as Engine
+    participant an as Analyst agent
+    participant gen as requirements.generate
+    eng->>an: update use-cases.yaml
+    an-->>eng: AnalystReport
+    eng->>gen: validate, version, history, render
+    eng->>dev: awaiting_approval
+    alt approved
+        dev->>eng: factory approve / POST approve
+    else changes
+        dev->>eng: factory revise / POST request-changes
+        eng->>an: re-run with feedback
+    end

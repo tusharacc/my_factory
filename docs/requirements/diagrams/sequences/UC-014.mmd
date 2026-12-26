@@ -1,0 +1,8 @@
+sequenceDiagram
+    autonumber
+    actor dev as Developer
+    participant cfg as core.config
+    participant eng as Engine
+    dev->>cfg: edit config
+    cfg->>eng: validated config
+    eng-->>dev: stats / warnings

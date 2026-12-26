@@ -1,0 +1,12 @@
+sequenceDiagram
+    autonumber
+    actor dev as Developer
+    participant w as Watcher
+    actor gh as GitHub
+    participant eng as Engine
+    loop every github.poll_seconds
+        w->>gh: list open issues with label
+        w->>eng: create/resume task
+        w->>gh: post comment
+    end
+    dev->>gh: reply /approve

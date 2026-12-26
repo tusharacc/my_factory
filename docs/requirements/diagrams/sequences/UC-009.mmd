@@ -1,0 +1,12 @@
+sequenceDiagram
+    autonumber
+    actor dev as Developer
+    participant api as Server / CLI
+    actor gh as GitHub
+    participant w as Watcher
+    dev->>api: new task / issue new
+    api->>gh: create issue
+    opt start
+        api->>w: poll_project
+    end
+    api-->>dev: issue + task

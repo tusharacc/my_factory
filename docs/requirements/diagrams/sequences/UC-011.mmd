@@ -1,0 +1,9 @@
+sequenceDiagram
+    autonumber
+    actor dev as Developer
+    participant cli as CLI / Server
+    participant ext as extensions.archify
+    dev->>cli: factory ext install archify
+    cli->>ext: install
+    dev->>cli: factory archify
+    cli->>ext: run analysis in container

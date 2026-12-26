@@ -1,0 +1,10 @@
+sequenceDiagram
+    autonumber
+    actor dev as Developer
+    participant api as Server / CLI
+    participant t as core.tasks
+    participant eng as Engine
+    dev->>api: factory answer TASK TEXT / POST /api/tasks/{ref}/answer
+    api->>t: answer()
+    api->>eng: resume task
+    api-->>dev: queued
