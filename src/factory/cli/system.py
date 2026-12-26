@@ -5,6 +5,7 @@ from __future__ import annotations
 import getpass
 import os
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Annotated
 
@@ -21,6 +22,7 @@ from factory.core.models import Task, TaskStatus
 from factory.core.paths import FactoryPaths
 from factory.core.projects import ProjectError, get_project
 from factory.git.repo import GitError
+from factory.server.local import LocalServer
 
 console = Console()
 err = Console(stderr=True)
@@ -414,6 +416,109 @@ def register_service(app: typer.Typer) -> None:
         console.print(f"{OK if st.pid else WARN} {state} — {st.plist}")
 
     app.add_typer(service_app, name="service")
+
+
+def register_open(app: typer.Typer) -> None:
+    @app.command("open")
+    def open_cmd(
+        port: Annotated[
+            int | None, typer.Option("--port", help="Default: server.port (4600).")
+        ] = None,
+        no_browser: Annotated[
+            bool, typer.Option("--no-browser", help="Only make sure the server runs.")
+        ] = False,
+        home: HomeOpt = None,
+    ) -> None:
+        """Open the dashboard, starting the server in the background if it isn't running
+        (what the My Factory app runs)."""
+        import webbrowser
+
+        from factory import service
+        from factory.server.local import ServerError, find_server, start_server
+
+        paths, cfg = _setup(home)
+        port = port or cfg.server.port
+        server = find_server(paths, port)
+        if server is None:
+            if cfg.runtime.mode == "container":
+                docker = Docker()
+                if docker.installed() and not docker.running():
+                    # don't wait for it: the dashboard works without Docker, tasks need it later
+                    console.print(f"{WARN} Docker is not running — starting Docker Desktop")
+                    subprocess.run(["open", "-ga", "Docker"], capture_output=True, check=False)
+            try:
+                st = service.status()
+            except service.ServiceError:
+                st = None
+            try:
+                if st is not None and st.loaded:
+                    # the launchd job owns the server: restart it rather than run a second one
+                    service.kickstart()
+                    server = wait_for_server(paths, port)
+                else:
+                    server = start_server(paths, port)
+            except (ServerError, service.ServiceError) as exc:
+                err.print(f"{BAD} {exc}")
+                raise typer.Exit(1) from exc
+            console.print(f"{OK} factory server started on {server.url}")
+        else:
+            console.print(f"{OK} factory server is running on {server.url}")
+        if not no_browser:
+            webbrowser.open(server.url)
+
+
+def wait_for_server(paths: FactoryPaths, port: int, wait_s: float = 20) -> LocalServer:
+    import time
+
+    from factory.server.local import ServerError, find_server
+
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        server = find_server(paths, port)
+        if server:
+            return server
+        time.sleep(0.3)
+    raise ServerError(f"the factory server didn't start; see {paths.home / 'logs' / 'server.log'}")
+
+
+def register_app(app: typer.Typer) -> None:
+    app_app = typer.Typer(
+        help="The My Factory app (macOS): find it with Spotlight to open the dashboard.",
+        no_args_is_help=True,
+    )
+
+    @app_app.command("install")
+    def install_cmd(
+        port: Annotated[
+            int | None, typer.Option("--port", help="Default: server.port (4600).")
+        ] = None,
+        home: HomeOpt = None,
+    ) -> None:
+        """Create ~/Applications/My Factory.app (Cmd-Space, type "My Factory")."""
+        from factory import macapp
+
+        paths, cfg = _setup(home)
+        try:
+            target = macapp.install(paths, port or cfg.server.port)
+        except macapp.AppError as exc:
+            err.print(f"{BAD} {exc}")
+            raise typer.Exit(1) from exc
+        console.print(f"{OK} installed {target}")
+        console.print(
+            f'  open it with Cmd-Space, "{macapp.APP_NAME}"; it starts the server if needed and '
+            "opens the dashboard"
+        )
+        console.print("  remove it with: factory app uninstall")
+
+    @app_app.command("uninstall")
+    def uninstall_cmd() -> None:
+        """Remove the My Factory app (the server, if running, keeps running)."""
+        from factory import macapp
+
+        removed = macapp.uninstall()
+        console.print(f"{OK} removed" if removed else f"{WARN} the app wasn't installed")
+
+    app.add_typer(app_app, name="app")
 
 
 def register_stats(app: typer.Typer) -> None:

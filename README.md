@@ -35,6 +35,8 @@ factory doctor --deep   # Docker, toolchain image, and a one-word prompt to each
 | `factory run "<task>"` | Create a task for the repo you're in and run it (`--project <id/name/path>`, `--file task.md`, `--size bug\|small\|medium\|large`, `--no-start`) |
 | `factory serve [--port N] [--open] [--no-watch]` | API + live dashboard on http://127.0.0.1:4600 (start tasks, answer, approve, retry, edit requirement diagrams). `./start.sh --serve` builds it first |
 | `factory service install\|uninstall\|status [--port N]` | Keep the server running in the background (launchd: starts at login, restarts after a crash; logs in `~/.factory/logs/server.log`) |
+| `factory open [--no-browser]` | Open the dashboard, starting the server in the background if it isn't running |
+| `factory app install\|uninstall [--port N]` | `~/Applications/My Factory.app`: Cmd-Space → "My Factory" runs `factory open` (in your login shell, so the server gets your PATH and API keys; log in `~/.factory/logs/app.log`). It runs this checkout: reinstall after moving the repo |
 | `factory stats [--days N]` | Agent calls, failures, fallbacks and stage durations (also the dashboard's Stats page) |
 | `factory chat ["question"] [-p PROJECT] [--chat ID \| --new \| --list]` | Ask read-only questions about a project's code (its default branch); without a question, an interactive session. Also the Chat tab on each project's page |
 | `factory memory show\|clear [PROJECT] [--file NAME]` | What the chat remembers about a project (when `chat.memory` is on); also the Memory entry in the Chat tab |
