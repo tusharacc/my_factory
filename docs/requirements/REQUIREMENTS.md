@@ -11,7 +11,7 @@
 
 ## 1. Epic
 
-**A local, multi-LLM software factory.** The user hands a coding task for any project on their Mac to the factory. A pipeline of role-based AI agents (Foreman, Triage, Analyst, Spec, Implement, Review, Verify) runs it in an isolated Docker container per task, using the best-suited LLM for each role (Claude, Codex, Gemini, or the local code-assistant/Ollama). The output is a reviewed, tested branch and a draft pull request, plus living requirements docs (use cases, use-case diagram and sequence diagrams in Excalidraw) that are kept up to date on every iteration. Everything is visible and controllable from a local dashboard.
+**A local, multi-LLM software factory.** The user hands a coding task for any project on their Mac to the factory. A pipeline of role-based AI agents (Foreman, Triage, Analyst, Spec, Implement, Review, Verify) runs it in an isolated Docker container per task, using the best-suited LLM for each role (Claude, Codex, Gemini, or the local code-assistant/Ollama). The output is a reviewed, tested change merged into the project's default branch, installed and pushed to GitHub, plus living requirements docs (use cases, use-case diagram and sequence diagrams in Excalidraw) that are kept up to date on every iteration. Everything is visible and controllable from a local dashboard.
 
 ### Business value
 - Replaces Warp Factory with no new subscription: it runs on LLM access the user already has (Claude Code, Codex CLI, Gemini CLI, local Ollama).
@@ -41,7 +41,7 @@
 | # | Topic | Decision |
 |---|---|---|
 | D1 | Tech stack | **Python 3.12 + FastAPI** for the orchestrator/API, **SQLite** for state, **React + Vite** for the dashboard, and a **Node** helper for Mermaid→Excalidraw conversion |
-| D2 | PR creation | **Draft PR opened automatically** at the end of a successful run. The user always merges; there is no auto-merge. |
+| D2 | Delivery (revised 2026-12-26, ADR-21) | **Merged automatically** at the end of a successful run: the task branch is merged into the default branch, the project's install command runs in the user's checkout, and the default branch is pushed. These are personal projects: GitHub is storage, not a review gate, so there are no pull requests. GitHub issues stay the record of the work (§20). |
 | D3 | GitHub scope | Only repos **explicitly registered** with the factory are watched |
 | D4 | Answering agent questions | **All three**: CLI, dashboard, and GitHub issue comments |
 | D5 | Cost control | **Daily invocation cap per backend**, configurable (default 50/backend/day), with a warning at 80% |
@@ -79,7 +79,7 @@ As a developer, I want to say "factory: <task>" inside a Claude Code session, so
 As a developer, I want issues labelled `factory` in registered repos to become tasks automatically, so that I can queue work from GitHub.
 - AC-3.1 The watcher polls registered repos (default every 3 min) for open issues with the `factory` label.
 - AC-3.2 Each issue becomes at most one task (idempotent across restarts).
-- AC-3.3 The factory comments on the issue when the task is picked up, when it needs input, and when it finishes (with the PR link or the failure reason).
+- AC-3.3 The factory comments on the issue when the task is picked up, when it needs input, and when it finishes (with the merge commit link or the failure reason).
 - AC-3.4 A reply on the issue that answers a pending question resumes the task.
 - AC-3.5 Images attached to the issue are downloaded and passed to the vision-capable backends (Claude/Gemini).
 - AC-3.6 Removing the label from an issue whose task hasn't started cancels the task.
@@ -117,13 +117,13 @@ As a developer, I want each task to flow through specialized agents, so that the
 | Review | HIGH/MEDIUM/LOW findings against spec and use cases | gemini (+ claude second opinion) | `review.json` |
 | Fix loop | Fix HIGH+MEDIUM; re-review (max 3 rounds) | codex | commits |
 | Verify | Run tests and acceptance criteria → PASS/FAIL table | claude | `verify.json` |
-| Deliver | Push, draft PR, issue comment (host-side, no LLM) | — | PR URL |
+| Deliver | Merge into the default branch, install, push, issue comment (host-side, no LLM) | — | Merge commit URL |
 
 - AC-7.1 Routes by size: **bug** = Triage→Implement→Review→Verify; **small** = Triage→Analyst(update-only if behaviour changes)→Implement→Review→Verify; **medium/large** = all stages, with the approval gate after Analyst.
 - AC-7.2 Each agent is defined by an editable file (`agents/<name>.md`: frontmatter for LLM, tools, timeouts, output schema; body for the prompt). Project-level overrides are allowed.
 - AC-7.3 Each stage writes a structured artifact validated against a JSON schema. An invalid artifact triggers one corrective retry, then the stage fails.
 - AC-7.4 Review must use a **different backend** from Implement unless explicitly overridden.
-- AC-7.5 The fix loop stops when there are no HIGH/MEDIUM findings or after 3 rounds; leftover findings are listed in the PR body.
+- AC-7.5 The fix loop stops when there are no HIGH/MEDIUM findings or after 3 rounds; leftover findings are listed in the delivery report.
 - AC-7.6 Verify produces a per-acceptance-criterion PASS/FAIL/MANUAL table; MANUAL does not count as FAIL.
 - AC-7.7 Any agent can raise a **question**. The task goes to `needs_input`, the user is notified (CLI/dashboard/GitHub), and the task resumes at the same stage with the answer.
 - AC-7.8 Every stage records the backend, model, start and end time, duration, exit status and log path.
@@ -157,7 +157,7 @@ As a developer, I want a use-case diagram, sequence diagrams and detailed use ca
 - AC-ANL-5 **Stable element IDs** (derived from the use-case/actor IDs) keep manual layout and styling edits made in the editor across regenerations; only new elements are auto-placed.
 - AC-ANL-6 Each iteration appends a CHANGELOG entry (task ID, added/changed/retired use cases, rationale).
 - AC-ANL-7 `factory analyze <project>` reverse-engineers the initial requirements from an existing codebase.
-- AC-ANL-8 Traceability: use case → acceptance criteria → task → tests → PR. The PR body lists the affected UC IDs; Review and Verify check against them.
+- AC-ANL-8 Traceability: use case → acceptance criteria → task → tests → merge commit. The delivery report lists the affected UC IDs; Review and Verify check against them.
 - AC-ANL-9 For medium/large tasks, the task pauses in `awaiting_approval` until the user approves or requests changes (with comments that are fed back to the Analyst).
 
 ### 4.5 Containers
@@ -177,11 +177,11 @@ As a developer, I want every task to run in its own container built for its proj
 ### 4.6 Git & delivery
 
 **US-11 — Safe git workflow**
-- AC-11.1 Each task works on a dedicated worktree and branch `factory/<task-id>-<slug>`. The user's checkout is never modified.
-- AC-11.2 Push, draft PR creation and issue comments are performed **on the host** with `gh`.
-- AC-11.3 No force-push, no pushes to the default branch, no merges.
-- AC-11.4 The PR body includes: summary, affected use cases, spec link, review findings left over, PASS/FAIL table, backends used, and the factory task link.
-- AC-11.5 Worktrees are cleaned up after the PR is merged or closed, or by `factory cleanup`.
+- AC-11.1 Each task works on a dedicated workspace and branch `factory/<task-id>-<slug>`, started from GitHub's default branch. While the task runs, the user's checkout is never modified.
+- AC-11.2 Merge, install, push and issue comments are performed **on the host**; containers never receive GitHub credentials.
+- AC-11.3 Delivery (revised 2026-12-26): the task branch is merged (`--no-ff`) into the latest default branch; a conflict stops delivery with nothing changed. The user's checkout is fast-forwarded only when it is on the default branch with no uncommitted changes to tracked files. The project's `commands.install` then runs in it; if that fails, the checkout is put back and nothing is pushed. Then the default branch is pushed (one retry after merging what arrived meanwhile). A checkout that can't be updated is left alone: the merge is still pushed, the install is skipped, and the issue says so. Never force-push.
+- AC-11.4 The merge commit message has the summary, the factory task and `Closes #<issue>`; the full delivery report (affected use cases, review findings left over, PASS/FAIL table, backends used) is kept with the task.
+- AC-11.5 The workspace is removed right after a successful delivery, or by `factory cleanup`. A merged task is final: follow-up work is a new issue or task.
 
 ### 4.7 Dashboard
 
@@ -189,7 +189,7 @@ As a developer, I want every task to run in its own container built for its proj
 As a developer, I want a local web UI to see and steer all factory work.
 - AC-12.1 Served at `http://localhost:<port>` (default 4600) by the factory server.
 - AC-12.2 **Projects view**: registered projects, image status, active/recent tasks.
-- AC-12.3 **Task view**: stage timeline with live status, per-stage artifacts, backend/model/duration, live container logs, diff, review findings, PASS/FAIL table, PR link.
+- AC-12.3 **Task view**: stage timeline with live status, per-stage artifacts, backend/model/duration, live container logs, diff, review findings, PASS/FAIL table, merge commit link.
 - AC-12.4 **Requirements view**: an embedded Excalidraw editor (`@excalidraw/excalidraw`) to view and edit diagrams; save writes back to the repo; side-by-side use-case text; iteration diff highlighting (added = green, changed = amber, retired = grey) and a version picker; Approve / Request changes for the approval gate.
 - AC-12.5 Actions: answer questions, approve, retry (from a stage), cancel.
 - AC-12.6 Live updates through SSE/WebSocket without a page reload.

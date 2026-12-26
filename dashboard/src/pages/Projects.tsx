@@ -43,7 +43,7 @@ function WatchIssues({ p, label, reload }: { p: Project; label: string; reload: 
         Turn GitHub issues labelled <code>{label}</code> into tasks
       </label>
       {p.watched && (
-        <p className="muted">The factory replies in those issues as you: questions, requirements to approve, the pull request.</p>
+        <p className="muted">The factory replies in those issues as you: questions, requirements to approve, the merge.</p>
       )}
       {error && <p className="form-error" role="alert">{error}</p>}
     </div>
@@ -124,7 +124,7 @@ function ProjectRow({ p, tasks, reload, label, exts }: {
             ) : tasks.length > 0 ? (
               <>
                 Remove {p.name} and its history ({tasks.length} task{tasks.length > 1 ? "s" : ""},
-                conversations, logs)? Its repository, branches and pull requests are not touched.
+                conversations, logs)? Its repository and branches are not touched.
               </>
             ) : (
               <>Stop tracking {p.name}? Its repository is not touched.</>

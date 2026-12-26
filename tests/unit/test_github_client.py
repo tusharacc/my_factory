@@ -70,12 +70,10 @@ def test_comment_posts_json_body(gh: FakeGh) -> None:
     assert json.loads(stdin or b"") == {"body": "hi `there`"}
 
 
-def test_pr_state_and_errors(gh: FakeGh) -> None:
-    gh.replies.append((0, b'{"state": "merged"}', b""))
-    assert GhIssues().pr_state("o/r", "https://github.com/o/r/pull/1") == "MERGED"
+def test_errors(gh: FakeGh) -> None:
     gh.replies.append((1, b"", b"HTTP 403: API rate limit exceeded"))
     with pytest.raises(GitHubError) as exc:
-        GhIssues().pr_state("o/r", "u")
+        GhIssues().comment("o/r", 1, "hi")
     assert exc.value.rate_limited
     gh.replies.append((1, b"", b"HTTP 404: Not Found"))
     with pytest.raises(GitHubError) as exc:

@@ -12,7 +12,6 @@ from factory.core.db import Database
 from factory.core.models import utcnow
 from factory.core.paths import FactoryPaths
 from factory.metering import history, stage_family
-from tests.conftest import FakeGitHub
 from tests.integration.test_engine import APPROVE, HIGH, Fakes, engine, new_task, step
 from tests.integration.test_server import Harness
 
@@ -24,7 +23,7 @@ def test_stage_family() -> None:
 
 
 def test_history_counts_calls_fallbacks_and_stages(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     # gemini is capped: triage and review fall back to claude (design §7.5)
     home.config_file.write_text("backends: {gemini: {daily_cap: 0}}\n")
@@ -32,7 +31,7 @@ def test_history_counts_calls_fallbacks_and_stages(
     fakes.claude.script["triage"] = fakes.gemini.script["triage"]
     fakes.claude.script["review"] = [step(artifact=HIGH), step(artifact=APPROVE)]
     fakes.codex.script["implement"] = [step(artifact={"summary": "x"})]
-    engine(db, home, fakes, fake_github).run(new_task(db, gh_repo))
+    engine(db, home, fakes).run(new_task(db, gh_repo))
 
     with db.session() as s:
         data = history(s, 7)
@@ -63,10 +62,8 @@ def test_stats_cli_without_any_tasks(home: FactoryPaths) -> None:
     assert "Tasks: 0" in out.output and "Stage" not in out.output
 
 
-def test_history_api(
-    home: FactoryPaths, db: Database, fake_github: FakeGitHub, gh_repo: Path
-) -> None:
-    h = Harness(home, db, fake_github)
+def test_history_api(home: FactoryPaths, db: Database, gh_repo: Path) -> None:
+    h = Harness(home, db)
     p = h.post("/api/projects", {"path": str(gh_repo)}, code=201)
     h.new_task(p["id"], "Fix add()")
     h.wait()

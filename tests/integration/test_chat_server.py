@@ -18,14 +18,14 @@ from factory.chat.service import ChatService
 from factory.containers.runtime import HostRuntime
 from factory.core.db import Database
 from factory.core.paths import FactoryPaths
-from tests.conftest import FakeGitHub, sh
+from tests.conftest import sh
 from tests.integration.test_engine import Fakes, step
 from tests.integration.test_server import Harness
 
 
 class ChatHarness(Harness):
-    def __init__(self, home: FactoryPaths, db: Database, gh: FakeGitHub) -> None:
-        super().__init__(home, db, gh)
+    def __init__(self, home: FactoryPaths, db: Database) -> None:
+        super().__init__(home, db)
         self.chat_fakes = Fakes()
         self.chats = ChatService(
             db=db,
@@ -48,8 +48,8 @@ class ChatHarness(Harness):
 
 
 @pytest.fixture
-def ch(home: FactoryPaths, db: Database, fake_github: FakeGitHub) -> Iterator[ChatHarness]:
-    harness = ChatHarness(home, db, fake_github)
+def ch(home: FactoryPaths, db: Database) -> Iterator[ChatHarness]:
+    harness = ChatHarness(home, db)
     yield harness
     harness.runner.shutdown()
     harness.app.state.chat_pool.shutdown(wait=True)

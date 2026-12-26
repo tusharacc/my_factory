@@ -18,10 +18,10 @@ from factory.core.db import Database
 from factory.core.models import Event, Invocation, StageStatus, Task, TaskStatus
 from factory.core.paths import FactoryPaths
 from factory.core.projects import register
-from factory.core.tasks import answer, cancel, create_task, get_task, prepare_retry
+from factory.core.tasks import TaskError, answer, cancel, create_task, get_task, prepare_retry
 from factory.git.repo import Workspace
 from factory.pipeline.engine import Engine, EngineBusy
-from tests.conftest import FakeGitHub, sh
+from tests.conftest import sh
 
 TRIAGE_BUG = {"clear": True, "size": "bug", "summary": "add() subtracts"}
 FIXED = {"app.py": "def add(a, b):\n    return a + b\n"}
@@ -36,7 +36,7 @@ FAIL = {
     "verdict": "fail",
     "results": [{"criterion_id": "AC1", "status": "FAIL", "evidence": "test_add fails"}],
 }
-SUMMARY = {"pr_title": "fix(app): make add() add", "pr_body": "## Summary\nFixed add."}
+SUMMARY = {"commit_title": "fix(app): make add() add", "commit_body": "## Summary\nFixed add."}
 REQ_FILE = "docs/requirements/use-cases.yaml"
 REQ_V1 = """system: { name: Calculator }
 actors:
@@ -103,8 +103,13 @@ def new_task(
         return create_task(s, project, text, size=size).id
 
 
-def engine(db: Database, home: FactoryPaths, fakes: Fakes, gh: FakeGitHub) -> Engine:
-    return Engine(db=db, paths=home, backends=fakes.registry(), github=gh, runtime=HostRuntime())
+def github(repo: Path) -> Path:
+    """The bare repository standing in for GitHub (see the ``gitenv`` fixture)."""
+    return repo.parent / "github" / "o" / "r.git"
+
+
+def engine(db: Database, home: FactoryPaths, fakes: Fakes) -> Engine:
+    return Engine(db=db, paths=home, backends=fakes.registry(), runtime=HostRuntime())
 
 
 def stages(db: Database, task_id: str) -> list[tuple[str, str, str]]:
@@ -121,12 +126,12 @@ def task_of(db: Database, task_id: str) -> Task:
 # ------------------------------------------------------------------ happy paths
 
 
-def test_bug_task_ends_in_draft_pr(
-    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path, fake_github: FakeGitHub
+def test_bug_task_is_merged_and_pushed(
+    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path
 ) -> None:
     fakes = Fakes().happy()
     tid = new_task(db, gh_repo)
-    assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.DONE
+    assert engine(db, home, fakes).run(tid) == TaskStatus.DONE
 
     assert stages(db, tid) == [
         ("triage", "gemini", "succeeded"),
@@ -137,34 +142,154 @@ def test_bug_task_ends_in_draft_pr(
     ]
     task = task_of(db, tid)
     assert task.size == "bug"
-    assert task.pr_url == "https://github.com/o/r/pull/1"
     assert task.branch and task.branch.startswith(f"factory/{tid}-fix-add")
-    pr = fake_github.created[0]
-    assert pr["repo"] == "o/r" and pr["base"] == "main" and pr["head"] == task.branch
-    assert pr["title"] == SUMMARY["pr_title"]
-    assert "Factory report" in pr["body"] and "| AC1 | PASS |" in pr["body"]
-    # the branch reached the "GitHub" remote with the fix, committed by the factory
-    remote_file = sh("git", "show", f"{task.branch}:app.py", cwd=gitenv)
-    assert "a + b" in remote_file
-    log = sh("git", "log", "-1", "--format=%B", task.branch, cwd=gitenv)
+    # GitHub's main has a merge commit with the fix; the task branch itself isn't pushed
+    head = sh("git", "rev-parse", "main", cwd=gitenv)
+    assert task.delivery_url == f"https://github.com/o/r/commit/{head}"
+    assert "a + b" in sh("git", "show", "main:app.py", cwd=gitenv)
+    assert sh("git", "branch", "--list", "factory/*", cwd=gitenv) == ""
+    message = sh("git", "log", "-1", "--format=%B", "main", cwd=gitenv)
+    assert message.startswith(SUMMARY["commit_title"])
+    assert f"Factory task {tid} ({task.branch})." in message
+    parents = sh("git", "log", "-1", "--format=%P", "main", cwd=gitenv).split()
+    assert len(parents) == 2  # --no-ff: the task's own commits stay visible
+    log = sh("git", "log", "-1", "--format=%B", parents[1], cwd=gitenv)
     assert f"Factory-Task: {tid}" in log and "Factory-Backend: codex" in log
+    # the factory's report stays in the task's delivery file, not in the commit
+    report = (home.tasks / tid / "delivery.md").read_text()
+    assert "Factory report" in report and "| AC1 | PASS |" in report
+    # the clean checkout on main was fast-forwarded; the workspace is gone
+    assert sh("git", "rev-parse", "HEAD", cwd=gh_repo) == head
+    assert "a + b" in (gh_repo / "app.py").read_text()
+    assert not (home.workspaces / tid).exists()
+    with db.session() as sess:
+        done = [e for e in get_task(sess, tid).events if e.type == "task.done"][-1]
+        assert done.payload["kind"] == "merged" and done.payload["commit"] == head
+        assert done.payload["notes"] == [] and done.payload["install"] is None
 
 
-def test_user_checkout_is_never_touched(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+def test_dirty_checkout_is_left_alone_but_the_merge_is_pushed(
+    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path
 ) -> None:
-    (gh_repo / "wip.txt").write_text("uncommitted work")
+    (home.home).mkdir(parents=True, exist_ok=True)
+    (gh_repo / ".factory.yaml").write_text("commands: {install: 'touch installed'}\n")
+    sh("git", "add", "-A", cwd=gh_repo)
+    sh("git", "commit", "--quiet", "-m", "install command", cwd=gh_repo)
+    sh("git", "push", "--quiet", "origin", "main", cwd=gh_repo)
+    (gh_repo / "app.py").write_text("# my uncommitted work\n")
+    (gh_repo / "wip.txt").write_text("untracked")
     before = sh("git", "status", "--porcelain", cwd=gh_repo)
     tid = new_task(db, gh_repo)
-    engine(db, home, Fakes().happy(), fake_github).run(tid)
+    assert engine(db, home, Fakes().happy()).run(tid) == TaskStatus.DONE
+
     assert sh("git", "status", "--porcelain", cwd=gh_repo) == before
-    assert sh("git", "branch", "--show-current", cwd=gh_repo) == "main"
-    assert "a - b" in (gh_repo / "app.py").read_text()
+    assert (gh_repo / "app.py").read_text() == "# my uncommitted work\n"
+    assert not (gh_repo / "installed").exists()  # the install needs a synced checkout
     assert not (home.workspaces / tid / "wip.txt").exists()  # dirty state didn't leak in
+    assert "a + b" in sh("git", "show", "main:app.py", cwd=gitenv)  # pushed anyway
+    with db.session() as sess:
+        done = [e for e in get_task(sess, tid).events if e.type == "task.done"][-1]
+        notes = done.payload["notes"]
+        assert "uncommitted changes" in notes[0] and "touch installed" in notes[1]
+
+
+def test_install_runs_in_the_synced_checkout_before_the_push(
+    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path
+) -> None:
+    # the install sees the merged code: it records app.py as it is after the merge
+    (gh_repo / ".factory.yaml").write_text(
+        "commands: {install: 'cp app.py installed.txt && echo ok'}\n"
+    )
+    (gh_repo / ".gitignore").write_text("installed.txt\n")
+    sh("git", "add", "-A", cwd=gh_repo)
+    sh("git", "commit", "--quiet", "-m", "install command", cwd=gh_repo)
+    sh("git", "push", "--quiet", "origin", "main", cwd=gh_repo)
+    tid = new_task(db, gh_repo)
+    assert engine(db, home, Fakes().happy()).run(tid) == TaskStatus.DONE
+
+    assert "a + b" in (gh_repo / "installed.txt").read_text()
+    assert "[exit 0]" in (home.tasks / tid / "install.log").read_text()
+    assert "a + b" in sh("git", "show", "main:app.py", cwd=gitenv)
+    with db.session() as sess:
+        done = [e for e in get_task(sess, tid).events if e.type == "task.done"][-1]
+        assert done.payload["install"] == "cp app.py installed.txt && echo ok"
+
+
+def test_failed_install_rolls_the_checkout_back_and_pushes_nothing(
+    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path
+) -> None:
+    (gh_repo / ".factory.yaml").write_text(
+        "commands: {install: 'echo building; echo broken >&2; exit 3'}\n"
+    )
+    sh("git", "add", "-A", cwd=gh_repo)
+    sh("git", "commit", "--quiet", "-m", "install command", cwd=gh_repo)
+    sh("git", "push", "--quiet", "origin", "main", cwd=gh_repo)
+    before = sh("git", "rev-parse", "HEAD", cwd=gh_repo)
+    tid = new_task(db, gh_repo)
+    assert engine(db, home, Fakes().happy()).run(tid) == TaskStatus.FAILED
+
+    with db.session() as sess:
+        err = [e for e in get_task(sess, tid).events if e.type == "task.failed"][-1]
+        error = err.payload["error"]
+    assert "install failed" in error and "[exit 3]" in error and "broken" in error
+    assert "put back where it was" in error and "nothing was pushed" in error
+    assert sh("git", "rev-parse", "HEAD", cwd=gh_repo) == before
+    assert sh("git", "rev-parse", "main", cwd=gitenv) == before
+    assert (home.workspaces / tid).exists()  # kept for a retry, on the task branch
+    branch = sh("git", "branch", "--show-current", cwd=home.workspaces / tid)
+    assert branch == task_of(db, tid).branch
+
+
+def test_conflict_with_main_stops_delivery(
+    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path, tmp_path: Path
+) -> None:
+    tid = new_task(db, gh_repo)
+    eng = engine(db, home, Fakes().happy())
+    # someone pushes a different change to the same line while the task runs
+    other = tmp_path / "other"
+    sh("git", "clone", "--quiet", "https://github.com/o/r.git", str(other), cwd=tmp_path)
+    (other / "app.py").write_text("def add(a, b):\n    return b + a  # theirs\n")
+    sh("git", "commit", "--quiet", "-am", "theirs", cwd=other)
+    original = eng._deliver
+
+    def push_first(ctx: Any) -> None:
+        sh("git", "push", "--quiet", "origin", "main", cwd=other)
+        original(ctx)
+
+    eng._deliver = push_first  # type: ignore[method-assign]
+    assert eng.run(tid) == TaskStatus.FAILED
+    with db.session() as sess:
+        err = [e for e in get_task(sess, tid).events if e.type == "task.failed"][-1]
+        assert "conflicts with main (app.py)" in err.payload["error"]
+    assert "theirs" in sh("git", "show", "main:app.py", cwd=gitenv)
+    assert "a - b" in (gh_repo / "app.py").read_text()
+
+
+def test_main_moved_without_conflict_is_merged_too(
+    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path, tmp_path: Path
+) -> None:
+    other = tmp_path / "other"
+    sh("git", "clone", "--quiet", "https://github.com/o/r.git", str(other), cwd=tmp_path)
+    (other / "NOTES.md").write_text("theirs\n")
+    sh("git", "add", "-A", cwd=other)
+    sh("git", "commit", "--quiet", "-m", "theirs", cwd=other)
+    tid = new_task(db, gh_repo)
+    eng = engine(db, home, Fakes().happy())
+    original = eng._deliver
+
+    def push_first(ctx: Any) -> None:
+        sh("git", "push", "--quiet", "origin", "main", cwd=other)
+        original(ctx)
+
+    eng._deliver = push_first  # type: ignore[method-assign]
+    assert eng.run(tid) == TaskStatus.DONE
+    assert sh("git", "show", "main:NOTES.md", cwd=gitenv) == "theirs"
+    assert "a + b" in sh("git", "show", "main:app.py", cwd=gitenv)
+    assert (gh_repo / "NOTES.md").read_text() == "theirs\n"  # the checkout came along
 
 
 def test_build_output_is_never_committed(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path
 ) -> None:
     fakes = Fakes().happy()
     fakes.codex.script["implement"] = [
@@ -174,20 +299,13 @@ def test_build_output_is_never_committed(
         )
     ]
     tid = new_task(db, gh_repo)
-    engine(db, home, fakes, fake_github).run(tid)
-    files = sh(
-        "git",
-        "ls-tree",
-        "-r",
-        "--name-only",
-        str(task_of(db, tid).branch),
-        cwd=home.workspaces / tid,
-    ).split()
+    engine(db, home, fakes).run(tid)
+    files = sh("git", "ls-tree", "-r", "--name-only", "main", cwd=gitenv).split()
     assert files == ["README.md", "app.py"]
 
 
 def test_base_branch_missing_on_github_pushes_nothing(
-    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path
 ) -> None:
     # a project recorded with a local-only feature branch as its base (older detection)
     sh("git", "checkout", "--quiet", "-b", "feature/local", cwd=gh_repo)
@@ -198,53 +316,69 @@ def test_base_branch_missing_on_github_pushes_nothing(
     with db.session() as s:
         get_task(s, tid).project.default_branch = "feature/local"
 
-    assert engine(db, home, Fakes().happy(), fake_github).run(tid) == TaskStatus.FAILED
+    assert engine(db, home, Fakes().happy()).run(tid) == TaskStatus.FAILED
 
     with db.session() as s:
         err = [e for e in get_task(s, tid).events if e.type == "task.failed"][-1]
-        assert "'feature/local' is not on GitHub" in err.payload["error"]
-        assert "Nothing was pushed" in err.payload["error"]
-    assert fake_github.created == []
-    assert sh("git", "branch", "--list", "factory/*", cwd=gitenv) == ""  # nothing published
+        assert "couldn't fetch feature/local from GitHub" in err.payload["error"]
+    assert sh("git", "branch", "--list", "--format=%(refname:short)", cwd=gitenv) == "main"
+    assert "secret-wip.txt" not in sh("git", "ls-tree", "--name-only", "main", cwd=gitenv)
 
 
-def test_nothing_to_change_finishes_without_a_pr(
-    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path, fake_github: FakeGitHub
+def test_nothing_to_change_finishes_without_a_merge(
+    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path
 ) -> None:
     # e.g. "check that these commits are on the remote": the agents verify, change nothing
     fakes = Fakes().happy()
     fakes.codex.script["implement"] = [step(artifact=IMPL)]  # no files written
+    before = sh("git", "rev-parse", "main", cwd=gitenv)
     tid = new_task(db, gh_repo, "Check the commits are pushed")
-    assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.DONE
+    assert engine(db, home, fakes).run(tid) == TaskStatus.DONE
 
     task = task_of(db, tid)
-    assert task.pr_url is None and fake_github.created == []
-    assert task.branch and sh("git", "branch", "--list", task.branch, cwd=gitenv) == ""
+    assert task.delivery_url is None
+    assert sh("git", "rev-parse", "main", cwd=gitenv) == before
     with db.session() as sess:
         done = [e for e in get_task(sess, tid).events if e.type == "task.done"][-1]
         assert done.payload["kind"] == "none" and done.payload["summary"]
     assert (home.tasks / tid / "delivery.md").exists()
 
 
-def test_local_repo_delivers_branch_locally(
-    db: Database, home: FactoryPaths, local_repo: Path, fake_github: FakeGitHub
+def test_local_repo_is_merged_into_its_main(
+    db: Database, home: FactoryPaths, local_repo: Path
 ) -> None:
     tid = new_task(db, local_repo)
-    assert engine(db, home, Fakes().happy(), fake_github).run(tid) == TaskStatus.DONE
+    assert engine(db, home, Fakes().happy()).run(tid) == TaskStatus.DONE
     task = task_of(db, tid)
-    assert task.pr_url == f"local branch {task.branch}"
-    assert fake_github.created == []
-    assert "a + b" in sh("git", "show", f"{task.branch}:app.py", cwd=local_repo)
+    head = sh("git", "rev-parse", "HEAD", cwd=local_repo)
+    assert task.delivery_url == f"local main {head[:7]}"
+    assert "a + b" in (local_repo / "app.py").read_text()
     assert sh("git", "branch", "--show-current", cwd=local_repo) == "main"
+    assert sh("git", "branch", "--list", "factory/*", cwd=local_repo) == ""
+
+
+def test_local_repo_on_another_branch_gets_the_task_branch(
+    db: Database, home: FactoryPaths, local_repo: Path
+) -> None:
+    sh("git", "checkout", "--quiet", "-b", "experiment", cwd=local_repo)
+    tid = new_task(db, local_repo)
+    with db.session() as s:
+        get_task(s, tid).project.default_branch = "main"
+    assert engine(db, home, Fakes().happy()).run(tid) == TaskStatus.DONE
+    task = task_of(db, tid)
+    assert task.delivery_url == f"local branch {task.branch}"
+    assert "a + b" in sh("git", "show", f"{task.branch}:app.py", cwd=local_repo)
+    assert "a - b" in sh("git", "show", "main:app.py", cwd=local_repo)
+    assert sh("git", "branch", "--show-current", cwd=local_repo) == "experiment"
 
 
 def test_medium_route_runs_analyst_and_spec(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     home.config_file.write_text("pipeline: {approval_gate: []}\n")
     fakes = Fakes().happy(triage={**TRIAGE_BUG, "size": "medium"})
     tid = new_task(db, gh_repo)
-    assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.DONE
+    assert engine(db, home, fakes).run(tid) == TaskStatus.DONE
     names = [(s, st) for s, _, st in stages(db, tid)]
     assert names[:4] == [
         ("triage", "succeeded"),
@@ -257,21 +391,19 @@ def test_medium_route_runs_analyst_and_spec(
 
 
 def test_small_without_behaviour_change_drops_optional_analyst(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     fakes = Fakes().happy(triage={**TRIAGE_BUG, "size": "small", "behaviour_change": False})
     tid = new_task(db, gh_repo)
-    engine(db, home, fakes, fake_github).run(tid)
+    engine(db, home, fakes).run(tid)
     assert "analyst" not in [s for s, _, _ in stages(db, tid)]
     assert task_of(db, tid).route == ["implement", "review_loop", "verify_loop", "deliver"]
 
 
-def test_explicit_size_overrides_triage(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
-) -> None:
+def test_explicit_size_overrides_triage(db: Database, home: FactoryPaths, gh_repo: Path) -> None:
     home.config_file.write_text("pipeline: {approval_gate: []}\n")
     tid = new_task(db, gh_repo, size=TaskSize.MEDIUM)
-    engine(db, home, Fakes().happy(), fake_github).run(tid)
+    engine(db, home, Fakes().happy()).run(tid)
     assert task_of(db, tid).size == "medium"
     assert "spec" in [s for s, _, _ in stages(db, tid)]
 
@@ -280,7 +412,7 @@ def test_explicit_size_overrides_triage(
 
 
 def test_question_pauses_then_answer_resumes(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     fakes = Fakes().happy()
     fakes.gemini.script["triage"] = [
@@ -288,7 +420,7 @@ def test_question_pauses_then_answer_resumes(
         step(artifact=TRIAGE_BUG),
     ]
     tid = new_task(db, gh_repo)
-    eng = engine(db, home, fakes, fake_github)
+    eng = engine(db, home, fakes)
     assert eng.run(tid) == TaskStatus.NEEDS_INPUT
     assert stages(db, tid) == [("triage", "gemini", "waiting")]
     with db.session() as s:
@@ -299,18 +431,18 @@ def test_question_pauses_then_answer_resumes(
 
 
 def test_unclear_triage_without_questions_asks_anyway(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     fakes = Fakes().happy(triage={**TRIAGE_BUG, "clear": False, "summary": "vague"})
     tid = new_task(db, gh_repo)
-    assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.NEEDS_INPUT
+    assert engine(db, home, fakes).run(tid) == TaskStatus.NEEDS_INPUT
     with db.session() as s:
         q = get_task(s, tid).questions
         assert len(q) == 1 and "unclear" in q[0].text
 
 
 def test_implement_question_discards_partial_changes(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     fakes = Fakes().happy()
     fakes.codex.script["implement"] = [
@@ -318,7 +450,7 @@ def test_implement_question_discards_partial_changes(
         step(files=FIXED, artifact=IMPL),
     ]
     tid = new_task(db, gh_repo)
-    eng = engine(db, home, fakes, fake_github)
+    eng = engine(db, home, fakes)
     assert eng.run(tid) == TaskStatus.NEEDS_INPUT
     ws = Workspace(home.workspaces / tid)
     assert not ws.is_dirty() and not (ws.path / "half.py").exists()
@@ -330,9 +462,7 @@ def test_implement_question_discards_partial_changes(
 # -------------------------------------------------------------------- loops
 
 
-def test_review_fix_loop(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
-) -> None:
+def test_review_fix_loop(db: Database, home: FactoryPaths, gh_repo: Path) -> None:
     fakes = Fakes().happy()
     fakes.gemini.script["review"] = [step(artifact=HIGH), step(artifact=APPROVE)]
     fakes.codex.script["implement"] = [
@@ -340,7 +470,7 @@ def test_review_fix_loop(
         step(files={"test_app.py": "t"}, artifact=IMPL),
     ]
     tid = new_task(db, gh_repo)
-    assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.DONE
+    assert engine(db, home, fakes).run(tid) == TaskStatus.DONE
     assert [s for s, _, _ in stages(db, tid)][:5] == [
         "triage",
         "implement",
@@ -355,63 +485,59 @@ def test_review_fix_loop(
 
 
 def test_review_rounds_exhausted_continues_with_open_findings(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     home.config_file.write_text("pipeline: {fix_rounds: 1}\n")
     fakes = Fakes().happy()
     fakes.gemini.script["review"] = [step(artifact=HIGH)]
     tid = new_task(db, gh_repo)
-    assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.DONE
+    assert engine(db, home, fakes).run(tid) == TaskStatus.DONE
     assert [s for s, _, _ in stages(db, tid)][2:5] == ["review-1", "fix-1", "review-2"]
-    assert "Open review findings" in fake_github.created[0]["body"]
+    assert "Open review findings" in (home.tasks / tid / "delivery.md").read_text()
 
 
-def test_verify_fail_then_fix_then_pass(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
-) -> None:
+def test_verify_fail_then_fix_then_pass(db: Database, home: FactoryPaths, gh_repo: Path) -> None:
     fakes = Fakes().happy()
     fakes.claude.script["verify"] = [step(artifact=FAIL), step(artifact=PASS)]
     tid = new_task(db, gh_repo)
-    assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.DONE
+    assert engine(db, home, fakes).run(tid) == TaskStatus.DONE
     assert ("verify-fix-1", "codex", "succeeded") in stages(db, tid)
     assert "test_add fails" in fakes.codex.calls[-1].prompt
 
 
-def test_verify_never_passes_fails_task(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
-) -> None:
+def test_verify_never_passes_fails_task(db: Database, home: FactoryPaths, gh_repo: Path) -> None:
     home.config_file.write_text("pipeline: {fix_rounds: 1}\n")
     fakes = Fakes().happy()
     fakes.claude.script["verify"] = [step(artifact=FAIL)]
     tid = new_task(db, gh_repo)
-    assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.FAILED
+    assert engine(db, home, fakes).run(tid) == TaskStatus.FAILED
     with db.session() as s:
         err = [e for e in get_task(s, tid).events if e.type == "task.failed"][-1]
         assert "verification still failing" in err.payload["error"]
-    assert fake_github.created == []
+    assert "a - b" in sh("git", "show", "main:app.py", cwd=github(gh_repo))  # nothing merged
 
 
 def test_manual_criteria_do_not_fail_verification(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     fakes = Fakes().happy()
     fakes.claude.script["verify"] = [
         step(artifact={"verdict": "pass", "results": [{"criterion_id": "AC1", "status": "MANUAL"}]})
     ]
     tid = new_task(db, gh_repo)
-    assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.DONE
+    assert engine(db, home, fakes).run(tid) == TaskStatus.DONE
 
 
 # ----------------------------------------------------- errors and fallbacks
 
 
 def test_invalid_artifact_gets_one_corrective_retry(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     fakes = Fakes().happy()
     fakes.gemini.script["triage"] = [step(message="I think it's a bug."), step(artifact=TRIAGE_BUG)]
     tid = new_task(db, gh_repo)
-    assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.DONE
+    assert engine(db, home, fakes).run(tid) == TaskStatus.DONE
     assert stages(db, tid)[:2] == [
         ("triage", "gemini", "failed"),
         ("triage", "gemini", "succeeded"),
@@ -420,24 +546,20 @@ def test_invalid_artifact_gets_one_corrective_retry(
     assert "no JSON object" in fakes.gemini.calls[1].prompt
 
 
-def test_schema_mismatch_reports_fields(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
-) -> None:
+def test_schema_mismatch_reports_fields(db: Database, home: FactoryPaths, gh_repo: Path) -> None:
     fakes = Fakes().happy()
     fakes.gemini.script["triage"] = [step(artifact={"clear": True}), step(artifact=TRIAGE_BUG)]
     tid = new_task(db, gh_repo)
-    engine(db, home, fakes, fake_github).run(tid)
+    engine(db, home, fakes).run(tid)
     assert "size" in fakes.gemini.calls[1].prompt.split("## Correction")[1]
 
 
-def test_auth_error_falls_back_immediately(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
-) -> None:
+def test_auth_error_falls_back_immediately(db: Database, home: FactoryPaths, gh_repo: Path) -> None:
     fakes = Fakes().happy()
     fakes.codex.script["implement"] = [step(error=ErrorKind.AUTH, stderr="Not logged in")]
     fakes.claude.script["implement"] = [step(files=FIXED, artifact=IMPL)]
     tid = new_task(db, gh_repo)
-    assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.DONE
+    assert engine(db, home, fakes).run(tid) == TaskStatus.DONE
     impl = [x for x in stages(db, tid) if x[0] == "implement"]
     assert impl == [("implement", "codex", "failed"), ("implement", "claude", "succeeded")]
     with db.session() as s:
@@ -446,31 +568,31 @@ def test_auth_error_falls_back_immediately(
 
 
 def test_config_error_falls_back_immediately(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     fakes = Fakes().happy()
     fakes.codex.script["implement"] = [step(error=ErrorKind.CONFIG, stderr="model_not_found")]
     fakes.claude.script["implement"] = [step(files=FIXED, artifact=IMPL)]
     tid = new_task(db, gh_repo)
-    engine(db, home, fakes, fake_github).run(tid)
+    engine(db, home, fakes).run(tid)
     impl = [x[1:] for x in stages(db, tid) if x[0] == "implement"]
     assert impl == [("codex", "failed"), ("claude", "succeeded")]
 
 
 def test_timeout_retries_same_backend_then_falls_back(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     fakes = Fakes().happy()
     fakes.codex.script["implement"] = [step(error=ErrorKind.TIMEOUT)]
     fakes.claude.script["implement"] = [step(files=FIXED, artifact=IMPL)]
     tid = new_task(db, gh_repo)
-    engine(db, home, fakes, fake_github).run(tid)
+    engine(db, home, fakes).run(tid)
     impl = [x[1:] for x in stages(db, tid) if x[0] == "implement"]
     assert impl == [("codex", "failed"), ("codex", "failed"), ("claude", "succeeded")]
 
 
 def test_failed_write_attempt_is_rolled_back(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     fakes = Fakes().happy()
     fakes.codex.script["implement"] = [
@@ -478,22 +600,19 @@ def test_failed_write_attempt_is_rolled_back(
         step(files=FIXED, artifact=IMPL),
     ]
     tid = new_task(db, gh_repo)
-    engine(db, home, fakes, fake_github).run(tid)
-    branch = task_of(db, tid).branch
-    files = sh(
-        "git", "ls-tree", "-r", "--name-only", str(branch), cwd=home.workspaces / tid
-    ).split()
+    engine(db, home, fakes).run(tid)
+    files = sh("git", "ls-tree", "-r", "--name-only", "main", cwd=github(gh_repo)).split()
     assert "junk.py" not in files
 
 
 def test_all_backends_failing_fails_task_then_retry_resumes(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     fakes = Fakes().happy()
     fakes.codex.script["implement"] = [step(error=ErrorKind.RATE_LIMIT)]
     fakes.claude.script["implement"] = [step(error=ErrorKind.RATE_LIMIT)]
     tid = new_task(db, gh_repo)
-    eng = engine(db, home, fakes, fake_github)
+    eng = engine(db, home, fakes)
     assert eng.run(tid) == TaskStatus.FAILED
     with db.session() as s:
         prepare_retry(s, get_task(s, tid))
@@ -503,13 +622,13 @@ def test_all_backends_failing_fails_task_then_retry_resumes(
     assert len(fakes.gemini.calls) == 2  # triage reused from checkpoint: 1 triage + 1 review
 
 
-def test_retry_from_stage_resets_workspace(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
-) -> None:
+def test_retry_from_stage_resets_workspace(db: Database, home: FactoryPaths, gh_repo: Path) -> None:
     fakes = Fakes().happy()
+    fakes.claude.script["verify"] = [step(artifact=FAIL)] * 2  # fails, so it can be retried
+    home.config_file.write_text("pipeline: {fix_rounds: 1}\n")
     tid = new_task(db, gh_repo)
-    eng = engine(db, home, fakes, fake_github)
-    eng.run(tid)
+    eng = engine(db, home, fakes)
+    assert eng.run(tid) == TaskStatus.FAILED
     ws = Workspace(home.workspaces / tid)
     with db.session() as s:
         sha = prepare_retry(s, get_task(s, tid), "implement")
@@ -517,73 +636,76 @@ def test_retry_from_stage_resets_workspace(
     assert ws.restore_to(sha, "restore") is not None
     assert "a - b" in (ws.path / "app.py").read_text()
     fakes.codex._cursor.clear()
+    fakes.claude.script["verify"] = [step(artifact=PASS)]
+    fakes.claude._cursor.clear()
     assert eng.run(tid) == TaskStatus.DONE
-    assert fake_github.updated  # existing PR updated rather than a second one
     with db.session() as s:
         statuses = [r.status for r in get_task(s, tid).stage_runs if r.stage == "implement"]
         assert statuses == [StageStatus.SUPERSEDED, StageStatus.SUCCEEDED]
 
 
+def test_a_merged_task_cannot_be_retried(db: Database, home: FactoryPaths, gh_repo: Path) -> None:
+    tid = new_task(db, gh_repo)
+    assert engine(db, home, Fakes().happy()).run(tid) == TaskStatus.DONE
+    with db.session() as s, pytest.raises(TaskError, match="already merged"):
+        prepare_retry(s, get_task(s, tid))
+
+
 def test_readonly_stage_changes_are_reverted(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     fakes = Fakes().happy()
     fakes.gemini.script["review"] = [step(files={"app.py": "hacked"}, artifact=APPROVE)]
     tid = new_task(db, gh_repo)
-    assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.DONE
+    assert engine(db, home, fakes).run(tid) == TaskStatus.DONE
     assert "a + b" in sh(
         "git",
         "show",
-        f"{task_of(db, tid).branch}:app.py",
-        cwd=gh_repo.parent / "github" / "o" / "r.git",
+        "main:app.py",
+        cwd=github(gh_repo),
     )
     with db.session() as s:
         ev = s.scalars(select(Event).where(Event.type == "stage.readonly_violation")).all()
         assert ev and ev[0].payload["files"] == ["app.py"]
 
 
-def test_daily_cap_uses_fallback(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
-) -> None:
+def test_daily_cap_uses_fallback(db: Database, home: FactoryPaths, gh_repo: Path) -> None:
     home.config_file.write_text("backends: {gemini: {daily_cap: 0}}\n")
     fakes = Fakes().happy()
     fakes.claude.script["triage"] = [step(artifact=TRIAGE_BUG)]
     fakes.claude.script["review"] = [step(artifact=APPROVE)]
     tid = new_task(db, gh_repo)
     # review falls back to claude; allowed because implement is codex
-    assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.DONE
+    assert engine(db, home, fakes).run(tid) == TaskStatus.DONE
     assert fakes.gemini.calls == []
     assert stages(db, tid)[0] == ("triage", "claude", "succeeded")
 
 
-def test_foreman_failure_uses_template_pr(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+def test_foreman_failure_uses_the_task_title(
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     fakes = Fakes().happy()
     fakes.claude.script["foreman"] = [step(message="not json")]
     fakes.gemini.script["foreman"] = [step(message="not json")]
     tid = new_task(db, gh_repo, text="Fix add()\nmore detail")
-    assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.DONE
-    assert fake_github.created[0]["title"] == "Fix add()"
+    assert engine(db, home, fakes).run(tid) == TaskStatus.DONE
+    subject = sh("git", "log", "-1", "--format=%s", "main", cwd=github(gh_repo))
+    assert subject == "Fix add()"
 
 
 # ------------------------------------------------------- lifecycle and locking
 
 
-def test_cancelled_task_does_not_run(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
-) -> None:
+def test_cancelled_task_does_not_run(db: Database, home: FactoryPaths, gh_repo: Path) -> None:
     tid = new_task(db, gh_repo)
     with db.session() as s:
         cancel(s, get_task(s, tid))
     fakes = Fakes().happy()
-    assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.CANCELLED
+    assert engine(db, home, fakes).run(tid) == TaskStatus.CANCELLED
     assert fakes.gemini.calls == []
 
 
-def test_cancel_between_stages(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
-) -> None:
+def test_cancel_between_stages(db: Database, home: FactoryPaths, gh_repo: Path) -> None:
     fakes = Fakes().happy()
     tid = new_task(db, gh_repo)
     original = fakes.codex.invoke
@@ -594,12 +716,12 @@ def test_cancel_between_stages(
         return original(req, ex)
 
     fakes.codex.invoke = cancel_during_implement  # type: ignore[method-assign]
-    assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.CANCELLED
+    assert engine(db, home, fakes).run(tid) == TaskStatus.CANCELLED
     assert "review-1" not in [s for s, _, _ in stages(db, tid)]
 
 
 def test_interrupt_marks_failed_and_is_resumable(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     fakes = Fakes().happy()
     tid = new_task(db, gh_repo)
@@ -609,7 +731,7 @@ def test_interrupt_marks_failed_and_is_resumable(
 
     original = fakes.codex.invoke
     fakes.codex.invoke = boom  # type: ignore[method-assign]
-    eng = engine(db, home, fakes, fake_github)
+    eng = engine(db, home, fakes)
     with pytest.raises(KeyboardInterrupt):
         eng.run(tid)
     assert task_of(db, tid).status == TaskStatus.FAILED
@@ -620,7 +742,7 @@ def test_interrupt_marks_failed_and_is_resumable(
 
 
 def test_project_lock_prevents_parallel_runs(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     import fcntl
 
@@ -631,15 +753,13 @@ def test_project_lock_prevents_parallel_runs(
     with open(home.home / "locks" / f"{pid}.lock", "w") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         with pytest.raises(EngineBusy):
-            engine(db, home, Fakes().happy(), fake_github).run(tid)
+            engine(db, home, Fakes().happy()).run(tid)
     assert task_of(db, tid).status == TaskStatus.QUEUED
 
 
-def test_logs_and_prompts_written(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
-) -> None:
+def test_logs_and_prompts_written(db: Database, home: FactoryPaths, gh_repo: Path) -> None:
     tid = new_task(db, gh_repo)
-    engine(db, home, Fakes().happy(), fake_github).run(tid)
+    engine(db, home, Fakes().happy()).run(tid)
     root = home.tasks / tid
     assert (root / "logs" / "triage-1.log").exists()
     assert (root / "in" / "implement" / "prompt-1.md").read_text().count("Output format") == 1
@@ -647,11 +767,9 @@ def test_logs_and_prompts_written(
     assert oct((root / "logs" / "implement-1.log").stat().st_mode)[-3:] == "600"
 
 
-def test_non_queued_task_is_left_alone(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
-) -> None:
+def test_non_queued_task_is_left_alone(db: Database, home: FactoryPaths, gh_repo: Path) -> None:
     tid = new_task(db, gh_repo)
-    eng = engine(db, home, Fakes().happy(), fake_github)
+    eng = engine(db, home, Fakes().happy())
     eng.run(tid)
     assert eng.run(tid) == TaskStatus.DONE  # second call is a no-op
 
@@ -697,35 +815,32 @@ class RecordingRuntime:
         self.calls.append(("release", task_id, "keep" if keep else "remove"))
 
 
-def rt_engine(
-    db: Database, home: FactoryPaths, fakes: Fakes, gh: FakeGitHub, rt: RecordingRuntime
-) -> Engine:
-    return Engine(db=db, paths=home, backends=fakes.registry(), github=gh, runtime=rt)
+def rt_engine(db: Database, home: FactoryPaths, fakes: Fakes, rt: RecordingRuntime) -> Engine:
+    return Engine(db=db, paths=home, backends=fakes.registry(), runtime=rt)
 
 
 def test_agents_see_container_paths_and_run_sandboxed(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     fakes = Fakes().happy()
     rt = RecordingRuntime()
     tid = new_task(db, gh_repo)
-    assert rt_engine(db, home, fakes, fake_github, rt).run(tid) == TaskStatus.DONE
+    assert rt_engine(db, home, fakes, rt).run(tid) == TaskStatus.DONE
 
     req = fakes.codex.calls[0]
     assert req.workspace == Path("/workspace") and req.sandboxed
     assert req.out_dir == Path("/factory/out/implement")
     assert req.host_workspace == home.workspaces / tid
     assert "/factory/out/implement" in req.prompt and str(home.home) not in req.prompt
-    # the fix was written through the host path and committed on the task branch
-    ws = Workspace(home.workspaces / tid)
-    assert "a + b" in sh("git", "show", "HEAD:app.py", cwd=ws.path)
+    # the fix was written through the host path, committed and merged
+    assert "a + b" in sh("git", "show", "main:app.py", cwd=github(gh_repo))
     assert rt.calls == [("prepare", tid), ("release", tid, "remove")]
-    assert rt.env is not None and rt.env.workspace == ws.path
+    assert rt.env is not None and rt.env.workspace == home.workspaces / tid
     assert rt.env.task_dir == home.tasks / tid
 
 
 def test_container_paused_while_waiting_and_resumed(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     fakes = Fakes().happy()
     fakes.gemini.script["triage"] = [
@@ -734,7 +849,7 @@ def test_container_paused_while_waiting_and_resumed(
     ]
     rt = RecordingRuntime()
     tid = new_task(db, gh_repo)
-    eng = rt_engine(db, home, fakes, fake_github, rt)
+    eng = rt_engine(db, home, fakes, rt)
     assert eng.run(tid) == TaskStatus.NEEDS_INPUT
     assert rt.calls == [("prepare", tid), ("pause", tid)]
     with db.session() as s:
@@ -744,23 +859,23 @@ def test_container_paused_while_waiting_and_resumed(
 
 
 def test_failed_task_keeps_container_for_inspection(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     home.config_file.write_text("pipeline: {fix_rounds: 1}\n")
     fakes = Fakes().happy()
     fakes.claude.script["verify"] = [step(artifact=FAIL)]
     rt = RecordingRuntime()
     tid = new_task(db, gh_repo)
-    assert rt_engine(db, home, fakes, fake_github, rt).run(tid) == TaskStatus.FAILED
+    assert rt_engine(db, home, fakes, rt).run(tid) == TaskStatus.FAILED
     assert rt.calls[-1] == ("release", tid, "keep")
 
 
 def test_docker_problem_fails_task_with_clear_error(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     rt = RecordingRuntime(fail_prepare=DockerError("Docker is not running — start Docker"))
     tid = new_task(db, gh_repo)
-    assert rt_engine(db, home, Fakes().happy(), fake_github, rt).run(tid) == TaskStatus.FAILED
+    assert rt_engine(db, home, Fakes().happy(), rt).run(tid) == TaskStatus.FAILED
     with db.session() as s:
         err = [e for e in get_task(s, tid).events if e.type == "task.failed"][-1]
         assert "Docker is not running" in err.payload["error"]

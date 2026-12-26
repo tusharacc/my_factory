@@ -1,8 +1,8 @@
-version: 1
+version: 2
 system:
   name: My Factory
-  description: A local multi-LLM software factory that turns tasks into reviewed draft PRs and 
-    living requirements
+  description: A local multi-LLM software factory that turns tasks into reviewed changes merged 
+    into the default branch, and living requirements
 actors:
   - id: A-developer
     name: Developer
@@ -77,8 +77,9 @@ use_cases:
         task: t-20261226-a0d4
         change: Added
   - id: UC-002
-    title: Run a coding task to a draft PR
-    goal: Developer hands a task to the factory and gets a reviewed, tested draft PR
+    title: Run a coding task to a merged change
+    goal: Developer hands a task to the factory and gets a reviewed, tested change merged into the 
+      default branch, installed and pushed
     primary_actor: A-developer
     secondary_actors:
       - A-github
@@ -96,8 +97,10 @@ use_cases:
       - System runs the stages of the route in an isolated clone of the default branch, inside a 
         per-task container
       - System runs review and verify loops, with fix rounds
-      - System writes the PR title and body (Foreman), pushes the branch and opens a draft PR
-      - Developer reviews and merges the PR
+      - System writes the merge commit message (Foreman) and merges the task branch into the 
+        default branch
+      - System fast-forwards the developer's checkout, runs the project's install command there and 
+        pushes the default branch
     extensions:
       - at: '3'
         condition: Size is bug
@@ -111,10 +114,14 @@ use_cases:
         condition: Size is small and triage reports a behaviour change
         steps:
           - Analyst stage runs without a gate
-      - at: '6'
+      - at: '7'
         condition: Project has no GitHub remote
         steps:
-          - System leaves a local branch instead of a PR
+          - System merges into the local default branch and pushes nothing
+      - at: '7'
+        condition: Checkout is not on the default branch or has uncommitted changes
+        steps:
+          - System leaves the checkout alone, skips the install, pushes the merge and notes it
       - at: '1'
         condition: Project is a GitHub project (issue-first)
         steps:
@@ -136,21 +143,30 @@ use_cases:
         condition: Read-only stage modified files
         steps:
           - System reverts the changes
+      - at: '6'
+        condition: The task branch conflicts with the default branch
+        steps:
+          - Task ends failed; nothing is merged or pushed
+      - at: '7'
+        condition: The install command fails
+        steps:
+          - System puts the checkout back, pushes nothing and fails the task with the install output
     postconditions:
       success:
-        - Branch factory/<task>-<slug> pushed and draft PR open
+        - Merge commit on the default branch, installed and pushed; workspace removed
         - Task status is done
       failure:
         - Task status is failed or cancelled; default branch untouched; no force-push
     acceptance_criteria:
       - id: UC-002-AC1
-        text: Work happens in ~/.factory/workspaces/<task>, never in the user's checkout
+        text: Work happens in ~/.factory/workspaces/<task>; the user's checkout is only 
+          fast-forwarded at delivery, when it is clean and on the default branch
       - id: UC-002-AC2
         text: Review uses a different backend than implement unless 
           pipeline.allow_same_review_backend is true
       - id: UC-002-AC3
-        text: The PR is a draft, is never merged by the factory, and the default branch is never 
-          pushed to
+        text: The task branch is merged with --no-ff and the default branch is pushed only after the 
+          install succeeded (or was skipped); never force-pushed
       - id: UC-002-AC4
         text: The GitHub token is never passed into the container
       - id: UC-002-AC5
@@ -195,16 +211,21 @@ use_cases:
                 msg: validated artifact
                 reply: true
         - from: eng
+          to: dev
+          msg: merge, fast-forward checkout, install
+        - from: eng
           to: gh
-          msg: push branch, gh pr create --draft
+          msg: git push main (Closes #n)
         - from: eng
           to: dev
-          msg: PR url
+          msg: merge commit url
           reply: true
     history:
       - version: 1
         task: t-20261226-a0d4
         change: Added
+      - version: 2
+        change: Merged into the default branch, installed and pushed instead of a draft PR (ADR-21)
   - id: UC-003
     title: Answer an agent's question
     goal: Developer supplies information an agent needs, then the task resumes
@@ -291,7 +312,7 @@ use_cases:
       - Developer inspects the requirements
       - Developer approves
       - System resumes the pipeline; affected use cases and acceptance criteria flow into later 
-        stages and the PR
+        stages and the delivery report
     extensions:
       - at: '4'
         condition: Developer requests changes
@@ -364,6 +385,8 @@ use_cases:
       - version: 1
         task: t-20261226-a0d4
         change: Added
+      - version: 2
+        change: Delivered by merging instead of a draft PR (ADR-21)
   - id: UC-005
     title: Reverse-engineer a project's requirements
     goal: Developer documents an existing app as use cases and learns where its docs disagree with 
@@ -381,7 +404,7 @@ use_cases:
       - System generates the requirements documents
       - System pauses for approval showing gaps (undocumented, contradiction, outdated, incomplete)
       - Developer approves
-      - System delivers a PR adding docs/requirements/; existing documents are not edited
+      - System merges docs/requirements/ into the default branch; existing documents are not edited
     extensions:
       - at: '6'
         condition: Developer requests changes
@@ -389,9 +412,9 @@ use_cases:
           - Analyst revises
     postconditions:
       success:
-        - Draft PR with requirements and gap report
+        - Requirements merged; the gap report is kept with the task
       failure:
-        - No PR
+        - Nothing merged
     acceptance_criteria:
       - id: UC-005-AC1
         text: Analysis tasks always pass the approval gate
@@ -432,11 +455,13 @@ use_cases:
           msg: approve
         - from: eng
           to: gh
-          msg: draft PR
+          msg: merge and push
     history:
       - version: 1
         task: t-20261226-a0d4
         change: Added
+      - version: 2
+        change: Merged instead of a draft PR (ADR-21)
   - id: UC-006
     title: Monitor and control tasks
     goal: Developer follows tasks live and controls them
@@ -532,7 +557,7 @@ use_cases:
       - System creates one task per issue and comments that it picked it up
       - System posts questions, requirements for approval and progress as issue comments
       - Developer replies (answer, /approve, /changes <text>)
-      - System links the draft PR to the issue
+      - System comments the merge commit; the merge closes the issue
     extensions:
       - at: '2'
         condition: Issue has a size:<size> label
@@ -543,9 +568,9 @@ use_cases:
         steps:
           - System cancels the task
       - at: '5'
-        condition: PR merged or closed
+        condition: Task finished without code changes
         steps:
-          - System cleans up the task workspace
+          - System posts the findings instead
     errors:
       - at: '4'
         condition: Commenter lacks write access
@@ -553,7 +578,7 @@ use_cases:
           - System ignores the comment
     postconditions:
       success:
-        - Issue and task linked; PR closes issue when merged
+        - Issue and task linked; the merge commit closes the issue
       failure:
         - Task cancelled
     acceptance_criteria:
@@ -598,6 +623,8 @@ use_cases:
       - version: 1
         task: t-20261226-a0d4
         change: Added
+      - version: 2
+        change: Delivered by merging instead of a draft PR (ADR-21)
   - id: UC-008
     title: Ask the project chat a question
     goal: Developer gets read-only answers about a project's code

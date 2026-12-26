@@ -135,7 +135,7 @@ ACTIVE = frozenset(
 def unregister(session: Session, ref: str, *, purge: bool = False) -> Project:
     """Stop tracking a project. Without ``purge``, a project with task history is kept
     (unwatched); with it, the project and its tasks, chats and history are deleted. Its
-    repository, branches and pull requests are never touched. The caller removes the files
+    repository and its branches are never touched. The caller removes the files
     (``pipeline.actions.forget_files``) once this has been committed."""
     project = get_project(session, ref)
     if project.tasks and not purge:

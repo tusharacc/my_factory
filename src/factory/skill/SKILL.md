@@ -1,6 +1,6 @@
 ---
 name: factory
-description: Hand a coding task for the current repository to the local software factory (my_factory), which runs it through triage, requirements, spec, implementation, review and verification and delivers a draft PR. Also reports factory task status and relays answers and approvals. Use when the user types /factory, or asks to send, queue or delegate work "to the factory", or asks how a factory task is doing.
+description: Hand a coding task for the current repository to the local software factory (my_factory), which runs it through triage, requirements, spec, implementation, review and verification and merges the result into the default branch (then installs and pushes). Also reports factory task status and relays answers and approvals. Use when the user types /factory, or asks to send, queue or delegate work "to the factory", or asks how a factory task is doing.
 argument-hint: "<what to build or fix> | status [task] | answer <task> <text> | approve <task> | changes <task> <text>"
 ---
 
@@ -32,7 +32,7 @@ it in its own containers. Your job is to pass messages to it and report back.
 
 - No task: `{{factory}} list` and summarise the open tasks (id, title, status).
 - A task: `{{factory}} status <task>` and summarise: the stage it's at, questions waiting for an
-  answer, requirements waiting for approval (with the documentation gaps it lists), or the PR link.
+  answer, requirements waiting for approval (with the documentation gaps it lists), or the merge commit link.
 
 ## Relay the user's decisions
 

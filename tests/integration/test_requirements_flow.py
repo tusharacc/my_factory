@@ -13,7 +13,7 @@ from factory.core.models import TaskStatus
 from factory.core.paths import FactoryPaths
 from factory.core.tasks import TaskError, approve, get_task, request_changes
 from factory.git.repo import Workspace
-from tests.conftest import FakeGitHub, sh
+from tests.conftest import sh
 from tests.integration.test_engine import (
     ANALYST,
     REQ_FILE,
@@ -43,16 +43,21 @@ def ws(home: FactoryPaths, tid: str) -> Workspace:
     return Workspace(home.workspaces / tid)
 
 
+def delivered(home: FactoryPaths, tid: str) -> str:
+    """The delivery description: the merge message and the factory's report."""
+    return (home.tasks / tid / "delivery.md").read_text()
+
+
 def branch_files(home: FactoryPaths, tid: str) -> list[str]:
     return sh("git", "ls-tree", "-r", "--name-only", "HEAD", cwd=ws(home, tid).path).split()
 
 
 def test_medium_task_pauses_for_approval_then_delivers(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     fakes = Fakes().happy(triage=MEDIUM)
     tid = new_task(db, gh_repo)
-    eng = engine(db, home, fakes, fake_github)
+    eng = engine(db, home, fakes)
     assert eng.run(tid) == TaskStatus.AWAITING_APPROVAL
     assert stages(db, tid)[-2:] == [
         ("analyst", "claude", "succeeded"),
@@ -73,7 +78,7 @@ def test_medium_task_pauses_for_approval_then_delivers(
     yaml_text = (ws(home, tid).path / REQ_FILE).read_text()
     assert yaml_text.startswith("version: 1") and f"task: {tid}" in yaml_text
     assert "add() must add." in (ws(home, tid).path / "docs/requirements/CHANGELOG.md").read_text()
-    assert fake_github.created == []
+    assert not (home.tasks / tid / "delivery.md").exists()  # nothing delivered yet
 
     with pytest.raises(TaskError, match="not waiting for input"):
         from factory.core.tasks import answer
@@ -89,14 +94,14 @@ def test_medium_task_pauses_for_approval_then_delivers(
     assert "UC-001-AC1: add(2, 2) returns 4" in spec_prompt
     verify_prompt = next(c.prompt for c in fakes.claude.calls if c.stage.startswith("verify"))
     assert "UC-001-AC1" in verify_prompt
-    body = fake_github.created[0]["body"]
+    body = delivered(home, tid)
     assert (
         "**Requirements v1**" in body and "[UC-001](docs/requirements/use-cases/UC-001.md)" in body
     )
 
 
 def test_request_changes_reruns_analyst_with_feedback(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     fakes = Fakes().happy(triage=MEDIUM)
     fakes.claude.script["analyst"] = [
@@ -104,7 +109,7 @@ def test_request_changes_reruns_analyst_with_feedback(
         step(files={REQ_FILE: REQ_V2}, artifact={"summary": "added UC-002"}),
     ]
     tid = new_task(db, gh_repo)
-    eng = engine(db, home, fakes, fake_github)
+    eng = engine(db, home, fakes)
     assert eng.run(tid) == TaskStatus.AWAITING_APPROVAL
     with db.session() as s:
         with pytest.raises(TaskError, match="say what should change"):
@@ -125,7 +130,7 @@ def test_request_changes_reruns_analyst_with_feedback(
 
 
 def test_invalid_yaml_gets_corrective_retry(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     home.config_file.write_text("pipeline: {approval_gate: []}\n")
     fakes = Fakes().happy(triage=MEDIUM)
@@ -135,28 +140,24 @@ def test_invalid_yaml_gets_corrective_retry(
         step(files={REQ_FILE: REQ_V1}, artifact=ANALYST),
     ]
     tid = new_task(db, gh_repo)
-    assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.DONE
+    assert engine(db, home, fakes).run(tid) == TaskStatus.DONE
     retry = [c for c in fakes.claude.calls if c.stage == "analyst"][1].prompt
     assert "unknown actor 'A-ghost'" in retry
     assert [st for s, _, st in stages(db, tid) if s == "analyst"] == ["failed", "succeeded"]
 
 
-def test_missing_yaml_is_rejected(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
-) -> None:
+def test_missing_yaml_is_rejected(db: Database, home: FactoryPaths, gh_repo: Path) -> None:
     fakes = Fakes().happy(triage=MEDIUM)
     fakes.claude.script["analyst"] = [step(artifact=ANALYST)]
     fakes.gemini.script["analyst"] = [step(artifact=ANALYST)]  # the fallback forgets too
     tid = new_task(db, gh_repo)
-    assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.FAILED
+    assert engine(db, home, fakes).run(tid) == TaskStatus.FAILED
     with db.session() as s:
         err = [e for e in get_task(s, tid).events if e.type == "task.failed"][-1]
         assert "did not write docs/requirements/use-cases.yaml" in err.payload["error"]
 
 
-def test_analyst_cannot_touch_code(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
-) -> None:
+def test_analyst_cannot_touch_code(db: Database, home: FactoryPaths, gh_repo: Path) -> None:
     home.config_file.write_text("pipeline: {approval_gate: []}\n")
     fakes = Fakes().happy(triage=MEDIUM)
     fakes.claude.script["analyst"] = [
@@ -164,15 +165,15 @@ def test_analyst_cannot_touch_code(
     ]
     fakes.codex.script["implement"] = [step(artifact={"summary": "nothing"})]
     tid = new_task(db, gh_repo)
-    engine(db, home, fakes, fake_github).run(tid)
-    analyst_commit = sh("git", "log", "--format=%H %s", cwd=ws(home, tid).path).splitlines()
+    engine(db, home, fakes).run(tid)
+    analyst_commit = sh("git", "log", "--format=%H %s", cwd=gh_repo).splitlines()
     sha = next(line.split()[0] for line in analyst_commit if "factory(analyst)" in line)
-    changed = sh("git", "show", "--name-only", "--format=", sha, cwd=ws(home, tid).path).split()
+    changed = sh("git", "show", "--name-only", "--format=", sha, cwd=gh_repo).split()
     assert changed and all(f.startswith("docs/requirements/") for f in changed)
 
 
 def test_existing_requirements_cannot_lose_use_cases(
-    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path
 ) -> None:
     _seed_requirements(gh_repo, gitenv, REQ_V2)
     home.config_file.write_text("pipeline: {approval_gate: []}\n")
@@ -180,41 +181,41 @@ def test_existing_requirements_cannot_lose_use_cases(
     fakes.claude.script["analyst"] = [step(files={REQ_FILE: REQ_V1}, artifact=ANALYST)] * 2
     fakes.gemini.script["analyst"] = [step(files={REQ_FILE: REQ_V1}, artifact=ANALYST)] * 2
     tid = new_task(db, gh_repo)
-    assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.FAILED
+    assert engine(db, home, fakes).run(tid) == TaskStatus.FAILED
     retry = [c for c in fakes.claude.calls if c.stage == "analyst"][1].prompt
     assert "UC-002 was deleted; set `status: retired` instead" in retry
 
 
 def test_unchanged_requirements_skip_the_gate(
-    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path
 ) -> None:
     _seed_requirements(gh_repo, gitenv, REQ_V1)
     fakes = Fakes().happy(triage=MEDIUM)
     fakes.claude.script["analyst"] = [step(artifact=ANALYST)]  # reads, changes nothing
     tid = new_task(db, gh_repo)
-    assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.DONE
+    assert engine(db, home, fakes).run(tid) == TaskStatus.DONE
     assert ("approval", "-", "skipped") in stages(db, tid)
-    assert "**Requirements" not in fake_github.created[0]["body"]
+    assert "**Requirements" not in delivered(home, tid)
 
 
 def test_small_behaviour_change_runs_analyst_without_gate(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     fakes = Fakes().happy(triage={**TRIAGE_BUG, "size": "small"})
     tid = new_task(db, gh_repo)
-    assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.DONE
+    assert engine(db, home, fakes).run(tid) == TaskStatus.DONE
     names = [s for s, _, _ in stages(db, tid)]
     assert names[:2] == ["triage", "analyst"] and "approval" not in names
 
 
 def test_analyze_reverse_engineers_without_triage(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     # analysis is always reviewed, even when the config gates no sizes (old config files)
     home.config_file.write_text("pipeline: {approval_gate: []}\n")
     fakes = Fakes().happy()
     tid = new_task(db, gh_repo, text="Reverse-engineer the requirements", size=TaskSize.ANALYSIS)
-    eng = engine(db, home, fakes, fake_github)
+    eng = engine(db, home, fakes)
     assert eng.run(tid) == TaskStatus.AWAITING_APPROVAL
     assert [s for s, _, _ in stages(db, tid)] == ["analyst", "approval"]
     prompt = fakes.claude.calls[0].prompt
@@ -224,11 +225,11 @@ def test_analyze_reverse_engineers_without_triage(
     assert eng.run(tid) == TaskStatus.DONE
     assert [s for s, _, _ in stages(db, tid)][-1] == "deliver-summary"
     assert fakes.gemini.calls == [] and fakes.codex.calls == []
-    assert task_of(db, tid).pr_url
+    assert task_of(db, tid).delivery_url
 
 
 def test_manual_layout_survives_the_next_iteration(
-    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path
 ) -> None:
     """AC-ANL-5: positions/colours set in the editor and hand-drawn notes are kept."""
     from factory.requirements.generate import regenerate
@@ -250,11 +251,9 @@ def test_manual_layout_survives_the_next_iteration(
     fakes = Fakes().happy(triage=MEDIUM)
     fakes.claude.script["analyst"] = [step(files={REQ_FILE: REQ_V2}, artifact=ANALYST)]
     tid = new_task(db, gh_repo)
-    assert engine(db, home, fakes, fake_github).run(tid) == TaskStatus.DONE
+    assert engine(db, home, fakes).run(tid) == TaskStatus.DONE
 
-    out = json.loads(
-        (ws(home, tid).path / "docs/requirements/diagrams/use-case.excalidraw").read_text()
-    )
+    out = json.loads((gh_repo / "docs/requirements/diagrams/use-case.excalidraw").read_text())
     by_id = {e["id"]: e for e in out["elements"]}
     assert (by_id["uc:UC-001"]["x"], by_id["uc:UC-001"]["y"]) == (900, 700)
     assert by_id["uc:UC-001"]["backgroundColor"] == "#ffc9c9"
@@ -263,7 +262,7 @@ def test_manual_layout_survives_the_next_iteration(
     assert not (
         abs(new["x"] - old["x"]) < old["width"] and abs(new["y"] - old["y"]) < old["height"]
     )
-    yaml_text = (ws(home, tid).path / REQ_FILE).read_text()
+    yaml_text = (gh_repo / REQ_FILE).read_text()
     assert yaml_text.startswith("version: 2")
 
 
@@ -284,7 +283,7 @@ def _seed_requirements(repo: Path, gitenv: Path, yaml_text: str) -> None:
 
 
 def test_analysis_compares_existing_docs_and_reports_gaps(
-    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path
 ) -> None:
     from factory.requirements.docs import analysis_text
 
@@ -339,7 +338,7 @@ def test_analysis_compares_existing_docs_and_reports_gaps(
         ),
     ]
     tid = new_task(db, gh_repo, text=analysis_text("calc", "arithmetic"), size=TaskSize.ANALYSIS)
-    eng = engine(db, home, fakes, fake_github)
+    eng = engine(db, home, fakes)
     assert eng.run(tid) == TaskStatus.AWAITING_APPROVAL
     prompt = fakes.claude.calls[0].prompt
     assert "**Focus: arithmetic.**" in prompt
@@ -353,7 +352,7 @@ def test_analysis_compares_existing_docs_and_reports_gaps(
     with db.session() as s:
         approve(s, get_task(s, tid))
     assert eng.run(tid) == TaskStatus.DONE
-    body = fake_github.created[0]["body"]
+    body = delivered(home, tid)
     assert "**Documentation gaps** (2)" in body
     # most urgent first
     assert body.index("Docs contradict the code") < body.index("Not in any document")

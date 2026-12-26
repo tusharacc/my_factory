@@ -162,9 +162,17 @@ def cancel(session: Session, task: Task) -> None:
 
 def prepare_retry(session: Session, task: Task, from_stage: str | None = None) -> str | None:
     """Re-queue a failed/cancelled/done task. With ``from_stage``, supersede that stage and
-    every later one, and return the commit the workspace must be reset to."""
+    every later one, and return the commit the workspace must be reset to.
+
+    A merged task is final (§22): its work is in the default branch and its workspace is gone,
+    so follow-up work is a new task."""
     if task.status in {TaskStatus.RUNNING, TaskStatus.PREPARING, TaskStatus.DELIVERING}:
         raise TaskError(f"task {task.id} is {task.status}; cancel it first")
+    if task.status == TaskStatus.DONE and task.delivery_url:
+        raise TaskError(
+            f"task {task.id} is already merged ({task.delivery_url}): file a new issue or task "
+            "for follow-up work"
+        )
     reset_sha: str | None = None
     if from_stage:
         runs = [r for r in task.stage_runs if r.status != StageStatus.SUPERSEDED]
@@ -184,7 +192,6 @@ def prepare_retry(session: Session, task: Task, from_stage: str | None = None) -
             r.status = StageStatus.SUPERSEDED
         if from_stage == "triage":
             task.route = []
-    # An existing PR is kept: delivery pushes to the same branch and updates it.
     task.status = TaskStatus.QUEUED
     emit(session, task, "task.retry", from_stage=from_stage)
     return reset_sha

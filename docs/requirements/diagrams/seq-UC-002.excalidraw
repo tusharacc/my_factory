@@ -9,7 +9,7 @@
       "x": 80,
       "y": 170,
       "width": 0,
-      "height": 466,
+      "height": 522,
       "angle": 0,
       "strokeColor": "#868e96",
       "backgroundColor": "transparent",
@@ -36,7 +36,7 @@
         ],
         [
           0,
-          466
+          522
         ]
       ],
       "lastCommittedPoint": null,
@@ -51,7 +51,7 @@
       "x": 320,
       "y": 130,
       "width": 0,
-      "height": 506,
+      "height": 562,
       "angle": 0,
       "strokeColor": "#868e96",
       "backgroundColor": "transparent",
@@ -78,7 +78,7 @@
         ],
         [
           0,
-          506
+          562
         ]
       ],
       "lastCommittedPoint": null,
@@ -93,7 +93,7 @@
       "x": 560,
       "y": 130,
       "width": 0,
-      "height": 506,
+      "height": 562,
       "angle": 0,
       "strokeColor": "#868e96",
       "backgroundColor": "transparent",
@@ -120,7 +120,7 @@
         ],
         [
           0,
-          506
+          562
         ]
       ],
       "lastCommittedPoint": null,
@@ -135,7 +135,7 @@
       "x": 800,
       "y": 130,
       "width": 0,
-      "height": 506,
+      "height": 562,
       "angle": 0,
       "strokeColor": "#868e96",
       "backgroundColor": "transparent",
@@ -162,7 +162,7 @@
         ],
         [
           0,
-          506
+          562
         ]
       ],
       "lastCommittedPoint": null,
@@ -177,7 +177,7 @@
       "x": 1040,
       "y": 170,
       "width": 0,
-      "height": 466,
+      "height": 522,
       "angle": 0,
       "strokeColor": "#868e96",
       "backgroundColor": "transparent",
@@ -204,7 +204,7 @@
         ],
         [
           0,
-          466
+          522
         ]
       ],
       "lastCommittedPoint": null,
@@ -219,7 +219,7 @@
       "x": 1280,
       "y": 170,
       "width": 0,
-      "height": 466,
+      "height": 522,
       "angle": 0,
       "strokeColor": "#868e96",
       "backgroundColor": "transparent",
@@ -246,7 +246,7 @@
         ],
         [
           0,
-          466
+          522
         ]
       ],
       "lastCommittedPoint": null,
@@ -260,7 +260,7 @@
       "type": "text",
       "x": 0,
       "y": 0,
-      "width": 468,
+      "width": 528,
       "height": 25,
       "angle": 0,
       "strokeColor": "#1e1e1e",
@@ -281,8 +281,8 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "UC-002: Run a coding task to a draft PR",
-      "originalText": "UC-002: Run a coding task to a draft PR",
+      "text": "UC-002: Run a coding task to a merged change",
+      "originalText": "UC-002: Run a coding task to a merged change",
       "fontSize": 20,
       "fontFamily": 1,
       "textAlign": "left",
@@ -1573,7 +1573,7 @@
       "type": "arrow",
       "x": 560,
       "y": 514,
-      "width": 720,
+      "width": 480,
       "height": 0,
       "angle": 0,
       "strokeColor": "#1e1e1e",
@@ -1600,7 +1600,7 @@
           0
         ],
         [
-          720,
+          -480,
           0
         ]
       ],
@@ -1614,9 +1614,9 @@
     {
       "id": "seq:UC-002:m:6:label",
       "type": "text",
-      "x": 768.5,
+      "x": 152,
       "y": 492,
-      "width": 303,
+      "width": 336,
       "height": 18,
       "angle": 0,
       "strokeColor": "#1e1e1e",
@@ -1637,8 +1637,8 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "6. push branch, gh pr create --draft",
-      "originalText": "6. push branch, gh pr create --draft",
+      "text": "6. merge, fast-forward checkout, install",
+      "originalText": "6. merge, fast-forward checkout, install",
       "fontSize": 14,
       "fontFamily": 1,
       "textAlign": "center",
@@ -1652,7 +1652,7 @@
       "type": "arrow",
       "x": 560,
       "y": 570,
-      "width": 480,
+      "width": 720,
       "height": 0,
       "angle": 0,
       "strokeColor": "#1e1e1e",
@@ -1679,7 +1679,7 @@
           0
         ],
         [
-          -480,
+          720,
           0
         ]
       ],
@@ -1693,9 +1693,9 @@
     {
       "id": "seq:UC-002:m:7:label",
       "type": "text",
-      "x": 282,
+      "x": 819,
       "y": 548,
-      "width": 76,
+      "width": 202,
       "height": 18,
       "angle": 0,
       "strokeColor": "#1e1e1e",
@@ -1716,8 +1716,87 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "7. PR url",
-      "originalText": "7. PR url",
+      "text": "7. git push main (Closes",
+      "originalText": "7. git push main (Closes",
+      "fontSize": 14,
+      "fontFamily": 1,
+      "textAlign": "center",
+      "verticalAlign": "middle",
+      "containerId": null,
+      "autoResize": true,
+      "lineHeight": 1.25
+    },
+    {
+      "id": "seq:UC-002:m:8",
+      "type": "arrow",
+      "x": 560,
+      "y": 626,
+      "width": 480,
+      "height": 0,
+      "angle": 0,
+      "strokeColor": "#1e1e1e",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "dashed",
+      "roughness": 1,
+      "opacity": 100,
+      "groupIds": [],
+      "frameId": null,
+      "roundness": null,
+      "seed": 256530368,
+      "version": 1,
+      "versionNonce": 1077680498,
+      "isDeleted": false,
+      "boundElements": [],
+      "updated": 1,
+      "link": null,
+      "locked": false,
+      "points": [
+        [
+          0,
+          0
+        ],
+        [
+          -480,
+          0
+        ]
+      ],
+      "lastCommittedPoint": null,
+      "startBinding": null,
+      "endBinding": null,
+      "startArrowhead": null,
+      "endArrowhead": "arrow",
+      "elbowed": false
+    },
+    {
+      "id": "seq:UC-002:m:8:label",
+      "type": "text",
+      "x": 240,
+      "y": 604,
+      "width": 160,
+      "height": 18,
+      "angle": 0,
+      "strokeColor": "#1e1e1e",
+      "backgroundColor": "transparent",
+      "fillStyle": "solid",
+      "strokeWidth": 2,
+      "strokeStyle": "solid",
+      "roughness": 1,
+      "opacity": 100,
+      "groupIds": [],
+      "frameId": null,
+      "roundness": null,
+      "seed": 558046610,
+      "version": 1,
+      "versionNonce": 92840222,
+      "isDeleted": false,
+      "boundElements": [],
+      "updated": 1,
+      "link": null,
+      "locked": false,
+      "text": "8. merge commit url",
+      "originalText": "8. merge commit url",
       "fontSize": 14,
       "fontFamily": 1,
       "textAlign": "center",

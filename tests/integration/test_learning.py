@@ -14,7 +14,6 @@ from factory.core.paths import FactoryPaths
 from factory.core.tasks import get_task
 from factory.learning.feedback import FEEDBACK_FILE
 from factory.pipeline.engine import Engine
-from tests.conftest import FakeGitHub
 from tests.integration.test_engine import (
     APPROVE,
     FAIL,
@@ -58,11 +57,11 @@ def _project_id(db: Database, tid: str) -> str:
 
 
 def test_fixes_become_lessons_and_notes_become_memory(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     fakes = _with_mistakes(Fakes().happy())
     tid = new_task(db, gh_repo)
-    engine(db, home, fakes, fake_github).run(tid)
+    engine(db, home, fakes).run(tid)
 
     lessons = _lessons(home)
     assert [(x["source"], x["mistake"], x["correction"]) for x in lessons] == [
@@ -81,13 +80,11 @@ def test_fixes_become_lessons_and_notes_become_memory(
         assert learned.payload == {"lessons": 2, "memory_notes": 1}
 
 
-def test_next_task_sees_lessons_and_memory(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
-) -> None:
-    engine(db, home, _with_mistakes(Fakes().happy()), fake_github).run(new_task(db, gh_repo))
+def test_next_task_sees_lessons_and_memory(db: Database, home: FactoryPaths, gh_repo: Path) -> None:
+    engine(db, home, _with_mistakes(Fakes().happy())).run(new_task(db, gh_repo))
 
     fakes = Fakes().happy()
-    engine(db, home, fakes, fake_github).run(new_task(db, gh_repo, "Fix add() for negatives"))
+    engine(db, home, fakes).run(new_task(db, gh_repo, "Fix add() for negatives"))
     implement = fakes.codex.calls[0].prompt
     assert "## Common mistakes to avoid" in implement
     assert "- no test (app.py) → add test_add for add()" in implement
@@ -100,12 +97,10 @@ def test_next_task_sees_lessons_and_memory(
     assert len(_lessons(home)) == 2
 
 
-def test_learning_can_be_turned_off(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
-) -> None:
+def test_learning_can_be_turned_off(db: Database, home: FactoryPaths, gh_repo: Path) -> None:
     home.config_file.write_text("learning: {enabled: false}\n")
     tid = new_task(db, gh_repo)
-    engine(db, home, _with_mistakes(Fakes().happy()), fake_github).run(tid)
+    engine(db, home, _with_mistakes(Fakes().happy())).run(tid)
     assert _lessons(home) == []
     assert not (home.memory / f"{_project_id(db, tid)}.md").exists()
 
@@ -114,7 +109,6 @@ def test_learning_failure_never_fails_delivery(
     db: Database,
     home: FactoryPaths,
     gh_repo: Path,
-    fake_github: FakeGitHub,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def broken(*_: object, **__: object) -> int:
@@ -127,8 +121,7 @@ def test_learning_failure_never_fails_delivery(
         db=db,
         paths=home,
         backends=_with_mistakes(Fakes().happy()).registry(),
-        github=fake_github,
-        runtime=engine(db, home, Fakes(), fake_github).runtime,
+        runtime=engine(db, home, Fakes()).runtime,
         on_event=said.append,
     )
     assert eng.run(tid) == "done"
@@ -136,12 +129,12 @@ def test_learning_failure_never_fails_delivery(
 
 
 def test_failed_pr_summary_still_records_lessons(
-    db: Database, home: FactoryPaths, gh_repo: Path, fake_github: FakeGitHub
+    db: Database, home: FactoryPaths, gh_repo: Path
 ) -> None:
     fakes = _with_mistakes(Fakes().happy())
     fakes.claude.script["foreman"] = [step(artifact={"nonsense": True})]
     fakes.gemini.script["foreman"] = [step(artifact={"nonsense": True})]
     tid = new_task(db, gh_repo)
-    engine(db, home, fakes, fake_github).run(tid)
+    engine(db, home, fakes).run(tid)
     assert len(_lessons(home)) == 2
     assert not (home.memory / f"{_project_id(db, tid)}.md").exists()

@@ -13,5 +13,6 @@ sequenceDiagram
         eng->>llm: run agent in container
         llm-->>eng: validated artifact
     end
-    eng->>gh: push branch, gh pr create --draft
-    eng-->>dev: PR url
+    eng->>dev: merge, fast-forward checkout, install
+    eng->>gh: git push main (Closes
+    eng-->>dev: merge commit url

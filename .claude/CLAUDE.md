@@ -1,6 +1,6 @@
 # Project: My Factory
 
-A local, multi-LLM software factory: tasks for any repo run through role-based agents (triage → analyst → spec → implement → review → verify) inside per-task Docker containers, using the claude/codex/gemini CLIs (and code-assistant/Ollama as `local`). Output: a draft PR plus living requirements (use cases + Excalidraw diagrams). Replaces Warp Factory (declined: paid).
+A local, multi-LLM software factory: tasks for any repo run through role-based agents (triage → analyst → spec → implement → review → verify) inside per-task Docker containers, using the claude/codex/gemini CLIs (and code-assistant/Ollama as `local`). Output: the change merged into the default branch, installed and pushed (no PRs, design §22), plus living requirements (use cases + Excalidraw diagrams). Replaces Warp Factory (declined: paid).
 
 - Requirements: `docs/requirements/REQUIREMENTS.md`
 - Design (source of truth for architecture, ADR-1..6): `docs/design/DESIGN.md`
@@ -19,11 +19,11 @@ A local, multi-LLM software factory: tasks for any repo run through role-based a
 ## Conventions
 - State lives in `~/.factory` (override with `FACTORY_HOME` / `--home`); tests use the `home` fixture, never the real home.
 - Config models forbid extra keys; errors must name the field path (`ConfigError`).
-- Schema changes: edit `core/models.py`, then add an Alembic revision in `src/factory/migrations/versions/` (`render_as_batch` for SQLite).
-- Never pass the GitHub token into containers; push/PR only from host code (`git/delivery.py`).
+- Schema changes: edit `core/models.py`, then add an Alembic revision in `src/factory/migrations/versions/` (`render_as_batch` for SQLite; to rename a column of `tasks` use plain `ALTER TABLE … RENAME COLUMN`: a batch rebuild can't drop a table other tables point at).
+- Never pass the GitHub token into containers; merge/install/push only from host code (`git/delivery.py`). The install command comes from the user's checkout (read at task start), never from the workspace.
 - Never force-push or rewrite task branches: `retry --from` uses `Workspace.restore_to` (ADR-7).
 - Engine uses short DB sessions around each state change; never hold a session during an agent call.
-- Engine tests: `tests/integration/test_engine.py` (real git repos, `FakeBackend` per backend name, `FakeGitHub`, git `insteadOf` via `GIT_CONFIG_GLOBAL`). Prefer adding a scenario there over mocking.
+- Engine tests: `tests/integration/test_engine.py` (real git repos, `FakeBackend` per backend name, a bare repo standing in for GitHub via git `insteadOf` in `GIT_CONFIG_GLOBAL`: assert on `github(gh_repo)`). Prefer adding a scenario there over mocking.
 - Every built-in agent template must render with `StrictUndefined` (see `test_builtin_agents_render_with_full_context`); add new context keys to `Engine._context` defaults.
 - Agents/prompts/routes/schemas are data files, not code.
 - Runtime: `runtime.mode` container (default) | host. Engine tests pass `runtime=HostRuntime()` (or a recording runtime); CLI e2e tests write `runtime: {mode: host}`. Container code is tested with a fake `docker` binary (`tests/unit/test_containers.py`); real-Docker tests are marked `docker` and need `FACTORY_DOCKER_TESTS=1`.
