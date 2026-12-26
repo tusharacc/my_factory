@@ -1,0 +1,6 @@
+# my_factory as a factory project (design §22)
+commands:
+  # runs in your checkout after a task is merged into main, before the push:
+  # deps, dashboard build, `factory init`, lint + types + tests.
+  # --no-stop: the install runs inside the factory server, so it must not stop it.
+  install: "./start.sh --no-stop"

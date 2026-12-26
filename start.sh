@@ -5,6 +5,8 @@
 #   ./start.sh --no-test  skip the test suite
 #   ./start.sh --global   also install the `factory` command system-wide (uv tool; re-run after updates)
 #   ./start.sh --serve    finish by starting the server + dashboard on http://127.0.0.1:4600
+#   ./start.sh --no-stop  leave a running factory server alone (the factory's install command:
+#                         it runs inside that server, after merging a task into main)
 #
 # Follows ~/templates/start.sh (clean → install → build → start), adapted to this
 # uv-managed Python project with a React dashboard (dashboard/, built into the package).
@@ -17,13 +19,14 @@ ok()   { echo -e "${GREEN}✓${NC} $*"; }
 info() { echo -e "${YELLOW}•${NC} $*"; }
 fail() { echo -e "${RED}✗${NC} $*" >&2; exit 1; }
 
-RUN_TESTS=1; GLOBAL=0; SERVE=0
+RUN_TESTS=1; GLOBAL=0; SERVE=0; STOP=1
 for arg in "$@"; do
   case "$arg" in
     --no-test) RUN_TESTS=0 ;;
     --global)  GLOBAL=1 ;;
     --serve)   SERVE=1 ;;
-    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
+    --no-stop) STOP=0 ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
     *) fail "unknown option: $arg" ;;
   esac
 done
@@ -36,7 +39,9 @@ command -v git >/dev/null || fail "git not found"
 if docker info >/dev/null 2>&1; then ok "Docker is running"; else info "Docker is not running (needed from M2: open -a Docker)"; fi
 
 # 2. Clean: free the server port if something we started is still listening
-if PIDS=$(lsof -ti tcp:"$PORT" -sTCP:LISTEN 2>/dev/null) && [ -n "$PIDS" ]; then
+if [ "$STOP" = 0 ]; then
+  info "Leaving any factory server on :$PORT running (--no-stop)"
+elif PIDS=$(lsof -ti tcp:"$PORT" -sTCP:LISTEN 2>/dev/null) && [ -n "$PIDS" ]; then
   if ps -o command= -p $PIDS | grep -q "factory"; then
     info "Stopping previous factory server on :$PORT"; kill $PIDS || true
   else
