@@ -871,6 +871,17 @@ def create_app(
         src, p = _source(s, ref, task, at)
         try:
             snap = rs.snapshot(src)
+            if not snap["exists"] and not task and not at and github_slug(p.remote):
+                # A merged pull request lands on GitHub's branch, not the local one: if a task
+                # has requirements waiting, fast-forward the local branch (never merges or
+                # forces; refuses when it can't) and look again.
+                if _pending_requirements(p, src.rel):
+                    try:
+                        moved = update_local_branch(Path(p.path), p.default_branch or "main")
+                    except GitError:
+                        moved = 0
+                    if moved:
+                        snap = rs.snapshot(src)
         except rs.ReqError as exc:
             raise HTTPException(422, str(exc)) from exc
         snap["versions"] = rs.versions(Path(p.path), p.default_branch or "main", src.rel)
