@@ -98,6 +98,20 @@ class TestAgents:
             **_full_context()
         )
 
+    def test_a_correction_reaches_analyst_verify_and_implement(self, tmp_path: Path) -> None:
+        ctx = _full_context()
+        assert "Conformance check" not in load_agent("verify", None, tmp_path).render(**ctx)
+        ctx["conformance"] = True
+        verify = load_agent("verify", None, tmp_path).render(**ctx)
+        assert "Conformance check" in verify and "Only the use-case criteria" in verify
+        ctx["verify_failures"] = [{"criterion_id": "UC-001-AC1", "evidence": "subtracts"}]
+        implement = load_agent("implement", None, tmp_path).render(**ctx)
+        assert "doesn't follow the corrected use cases" in implement
+        assert "Verification failed" not in implement
+        ctx["task"] = {**ctx["task"], "size": "correction"}  # type: ignore[dict-item]
+        analyst = load_agent("analyst", None, tmp_path).render(**ctx)
+        assert "This is a correction from the developer" in analyst
+
     def test_affected_use_cases_reach_downstream_agents(self, tmp_path: Path) -> None:
         for role in ("spec", "implement", "review", "verify", "foreman"):
             text = load_agent(role, None, tmp_path).render(**_full_context())
@@ -184,7 +198,7 @@ class TestAgents:
 class TestEngineHelpers:
     def test_routes(self) -> None:
         routes = load_routes()
-        assert set(routes) == {"bug", "small", "medium", "large", "analysis"}
+        assert set(routes) == {"bug", "small", "medium", "large", "analysis", "correction"}
         assert routes["analysis"] == ["analyst", "gate:approval", "deliver"]
         assert routes["bug"][0] == "implement" and routes["bug"][-1] == "deliver"
         assert "gate:approval" in routes["medium"]
@@ -236,6 +250,7 @@ def _full_context() -> dict[str, object]:
         "fix_findings": [],
         "verify_failures": [],
         "conflict": None,
+        "conformance": False,
         "round": 0,
         "history": ["triage: ok"],
         "feedback": ["Split UC-002"],

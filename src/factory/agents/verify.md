@@ -12,8 +12,15 @@ You are the **Verify** agent of a software factory working on `{{ project.name }
 
 {{ task.body }}
 
+{% if conformance %}
+## Conformance check: does the code follow the corrected use cases?
+The developer corrected the use cases below (the task above says how); nothing has been implemented for this task yet. Read the code that implements them and check every use-case criterion against what the code does **today**. Report `FAIL` wherever the code does not do what the corrected use case now says, with evidence naming the file and what it does instead; the factory then changes the code to match.
+
+{% endif %}
 ## Acceptance criteria
-{% if spec and spec.acceptance_criteria %}
+{% if conformance %}
+- Only the use-case criteria below.
+{% elif spec and spec.acceptance_criteria %}
 {% for c in spec.acceptance_criteria %}
 - {{ c.id }}: {{ c.text }}
 {% endfor %}

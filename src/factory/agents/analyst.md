@@ -47,6 +47,10 @@ Triage summary: {{ triage.summary }}
 {% endif %}
 
 ## Job: update the requirements for this task
+{% if task.size == "correction" %}
+**This is a correction from the developer:** the use cases (and so the diagrams) say something wrong. Change exactly what the task describes, in the use case it names, and keep everything else as it is. The developer's statement is the truth, even where the code disagrees: the factory checks the code against your corrected use cases afterwards. Update the acceptance criteria so they test the corrected behaviour.
+
+{% endif %}
 {% if requirements.exists %}
 Read `{{ requirements.file }}` first, then update it **incrementally** so it describes the system *after* this task: add use cases the task introduces, change the ones whose behaviour it changes, retire ones it removes. Leave unrelated use cases exactly as they are.
 {% else %}

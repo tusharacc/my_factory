@@ -48,7 +48,12 @@ Acceptance criteria:
 {% endif %}
 {% if verify_failures %}
 
+{% if conformance %}
+## The code doesn't follow the corrected use cases: change it so these pass
+The developer corrected the requirements (below); this check ran against the code as it is.
+{% else %}
 ## Verification failed: make these pass
+{% endif %}
 {% for r in verify_failures %}
 - {{ r.criterion_id }}: {{ r.evidence }}
 {% endfor %}

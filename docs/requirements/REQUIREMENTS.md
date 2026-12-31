@@ -158,6 +158,7 @@ As a developer, I want a use-case diagram, sequence diagrams and detailed use ca
 - AC-ANL-6 Each iteration appends a CHANGELOG entry (task ID, added/changed/retired use cases, rationale).
 - AC-ANL-7 `factory analyze <project>` reverse-engineers the initial requirements from an existing codebase.
 - AC-ANL-8 Traceability: use case → acceptance criteria → task → tests → merge commit. The delivery report lists the affected UC IDs; Review and Verify check against them.
+- AC-ANL-10 (added 2026-12-31) From the Requirements page the user can request a correction of a use case (or of the use cases in general). It becomes an issue (GitHub projects) and a `correction` task: the Analyst corrects the use cases, the user approves them, then the code is checked against the corrected use cases and changed (with review and verify) only where it doesn't follow them.
 - AC-ANL-9 For medium/large tasks, the task pauses in `awaiting_approval` until the user approves or requests changes (with comments that are fed back to the Analyst).
 
 ### 4.5 Containers

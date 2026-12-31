@@ -178,7 +178,7 @@ class Engine:
             emit(s, task, "task.preparing", runtime=cfg.runtime.mode)
             project_id, repo = project.id, Path(project.path)
             stack = detect_stack(repo) or list(project.stack.get("languages", []))
-            analysis = task.size == TaskSize.ANALYSIS
+            no_triage = task.size in (TaskSize.ANALYSIS, TaskSize.CORRECTION)
         ws, base = self._workspace(task_id, cfg)
         runtime = self.runtime or runtime_for(cfg, self.paths, on_line=self._say)
         self._active[task_id] = runtime
@@ -202,7 +202,7 @@ class Engine:
         ctx = _Ctx(task_id=task_id, cfg=cfg, ws=ws, base=base, executor=executor, stack=stack)
 
         triage: TriageReport | None = None
-        if not analysis:
+        if not no_triage:
             found = self._stage(ctx, "triage", Role.TRIAGE)
             assert isinstance(found, TriageReport)
             triage = found
@@ -222,6 +222,8 @@ class Engine:
                 self._review_loop(ctx)
             elif step == "verify_loop":
                 self._verify_loop(ctx)
+            elif step == "conformance":
+                self._conformance(ctx)
             elif step == "deliver":
                 self._deliver(ctx)
             else:
@@ -298,7 +300,7 @@ class Engine:
         self._stage(ctx, "analyst", Role.ANALYST, extra={"feedback": feedback}, post=finish)
 
     def _gate(self, ctx: _Ctx) -> None:
-        """Pause medium/large/analysis tasks until the developer approves (AC-ANL-9)."""
+        """Pause medium/large/analysis/correction tasks until the developer approves."""
         with self.db.session() as s:
             task = self._task(s, ctx.task_id)
             size = TaskSize(task.size) if task.size else None
@@ -309,7 +311,8 @@ class Engine:
             ]
             if runs and runs[-1].status in (StageStatus.SUCCEEDED, StageStatus.SKIPPED):
                 return
-        if size != TaskSize.ANALYSIS and size not in ctx.cfg.pipeline.approval_gate:
+        always = (TaskSize.ANALYSIS, TaskSize.CORRECTION)
+        if size not in always and size not in ctx.cfg.pipeline.approval_gate:
             self._skip(ctx, APPROVAL_STAGE, f"not required for {size} tasks")
             return
         report = self._latest_of(ctx.task_id, "analyst", AnalystReport)
@@ -380,6 +383,31 @@ class Engine:
                 agent_role="implement",
                 extra={"verify_failures": failures, "round": r},
             )
+
+    def _conformance(self, ctx: _Ctx) -> None:
+        """A correction: check the code against the corrected use cases; change it only when
+        it doesn't follow them (then review and verify as usual)."""
+        report = self._latest_of(ctx.task_id, "analyst", AnalystReport)
+        if report is None or not report.affected:
+            self._skip(ctx, "conformance", "the use cases didn't change: nothing to check")
+            return
+        check = self._stage(
+            ctx, "conformance", Role.VERIFY, agent_role="verify", extra={"conformance": True}
+        )
+        assert isinstance(check, VerifyReport)
+        failures = check.failures()
+        if not failures:
+            self._skip(ctx, "implement", "the code already follows the corrected use cases")
+            return
+        self._say(f"  the code doesn't follow the corrected use cases: {len(failures)} to fix")
+        self._stage(
+            ctx,
+            "implement",
+            Role.IMPLEMENT,
+            extra={"verify_failures": failures, "conformance": True},
+        )
+        self._review_loop(ctx)
+        self._verify_loop(ctx)
 
     # ------------------------------------------------------------------ stages
 
@@ -743,7 +771,11 @@ class Engine:
             )
             task.status = TaskStatus.RUNNING
             emit(s, task, "delivery.conflict", files=conflict.files, round=n, branch=default)
-            verify = "verify_loop" in (task.route or [])
+            # re-verify whatever was verified before (a correction may have skipped it)
+            verify = "verify_loop" in (task.route or []) or any(
+                r.stage.startswith("verify-") and r.status == StageStatus.SUCCEEDED
+                for r in task.stage_runs
+            )
         self._say(f"⚠ {default} moved and conflicts ({', '.join(conflict.files)}): resolving")
         incoming = git(
             "log",
@@ -923,6 +955,7 @@ class Engine:
             "fix_findings": [],
             "verify_failures": [],
             "conflict": None,
+            "conformance": False,
             "round": 0,
             "history": [],
             "feedback": [],
@@ -1172,6 +1205,7 @@ def _model_for_stage(stage: str) -> type[Artifact]:
         "spec": Spec,
         "review": ReviewReport,
         "verify": VerifyReport,
+        "conformance": VerifyReport,
     }
     return by_head.get(head, ARTIFACTS["implement_report"])
 

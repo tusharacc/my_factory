@@ -15,6 +15,7 @@ import { Link, navigate } from "../router";
 import type { CanvasHandle, Tint } from "../components/Canvas";
 import { Gaps, useAnalysis } from "../components/Gaps";
 import { AnalyzeForm } from "../components/AnalyzeForm";
+import { CorrectionForm } from "../components/CorrectionForm";
 
 const Canvas = lazy(() => import("../components/Canvas"));
 
@@ -63,13 +64,14 @@ function Branches({ title, items }: { title: string; items: Extension[] }) {
   );
 }
 
-function UseCaseDetail({ uc, actorName, changed, tint, hasSequence, onSequence }: {
+function UseCaseDetail({ uc, actorName, changed, tint, hasSequence, onSequence, onCorrect }: {
   uc: UseCase;
   actorName: (id: string) => string;
   changed: string[];
   tint: Tint | undefined;
   hasSequence: boolean;
   onSequence: () => void;
+  onCorrect: (() => void) | null;
 }) {
   const mark = (field: string) => (changed.includes(field) ? "is-changed" : "");
   return (
@@ -82,7 +84,10 @@ function UseCaseDetail({ uc, actorName, changed, tint, hasSequence, onSequence }
           {actorName(uc.primary_actor)}
           {uc.secondary_actors.length > 0 && <span className="muted"> with {uc.secondary_actors.map(actorName).join(", ")}</span>}
         </p>
-        {hasSequence && <button type="button" className="button is-small" onClick={onSequence}>Show sequence diagram</button>}
+        <div className="uc-actions">
+          {hasSequence && <button type="button" className="button is-small" onClick={onSequence}>Show sequence diagram</button>}
+          {onCorrect && <button type="button" className="button is-small" onClick={onCorrect}>Request a correction…</button>}
+        </div>
       </header>
       {changed.length > 0 && <p className="changed-note">Changed in this version: {changed.join(", ").replaceAll("_", " ")}</p>}
       <div className={mark("preconditions")}><Flow title="Preconditions" steps={uc.preconditions} /></div>
@@ -180,6 +185,8 @@ export function RequirementsPage({ project, query }: { project: string | null; q
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState("");
+  // "all" for the whole set of use cases, else a use case id
+  const [correcting, setCorrecting] = useState<string | null>(null);
   const canvas = useRef<CanvasHandle | null>(null);
   const analysis = useAnalysis(taskId, task?.updated_at);
 
@@ -243,6 +250,9 @@ export function RequirementsPage({ project, query }: { project: string | null; q
     ? taskPaused ? "" : "Layout edits are saved while the task waits for you."
     : latest ? "" : "This is an older version. Pick the latest to edit the layout.";
   const seqName = (id: string) => `seq-${id}.excalidraw`;
+  // corrections are about the project's requirements as they are now
+  const canCorrect = !taskId && latest && !!snap?.exists;
+  const correctingUc = correcting && correcting !== "all" ? ucs.find((u) => u.id === correcting) ?? null : null;
 
   const switchDiagram = (name: string) => {
     if (dirty && !window.confirm("Discard your unsaved layout changes?")) return;
@@ -302,6 +312,9 @@ export function RequirementsPage({ project, query }: { project: string | null; q
               </label>
             )
           )}
+          {canCorrect && (
+            <button type="button" className="button is-small" onClick={() => setCorrecting("all")}>Request a correction…</button>
+          )}
           {diff && !diff.summary.startsWith("no change") && (
             <label className="toggle">
               <input type="checkbox" checked={highlight} disabled={dirty} onChange={(e) => setHighlight(e.target.checked)} />
@@ -312,6 +325,14 @@ export function RequirementsPage({ project, query }: { project: string | null; q
       </header>
 
       {task?.status === "awaiting_approval" && <ApprovalBar task={task} reload={load} />}
+      {correcting && project && (
+        <CorrectionForm
+          key={correcting}
+          project={project}
+          useCase={correctingUc && { id: correctingUc.id, title: correctingUc.title }}
+          onClose={() => setCorrecting(null)}
+        />
+      )}
       {error && <p className="form-error req-error" role="alert">{error}</p>}
 
       {snap && !snap.exists && (
@@ -423,6 +444,7 @@ export function RequirementsPage({ project, query }: { project: string | null; q
                 tint={highlight ? tints[current.id] : undefined}
                 hasSequence={snap.diagrams.includes(seqName(current.id)) && diagram !== seqName(current.id)}
                 onSequence={() => switchDiagram(seqName(current.id))}
+                onCorrect={canCorrect ? () => setCorrecting(current.id) : null}
               />
             )}
           </aside>

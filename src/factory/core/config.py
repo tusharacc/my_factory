@@ -48,6 +48,9 @@ class TaskSize(StrEnum):
     MEDIUM = "medium"
     LARGE = "large"
     ANALYSIS = "analysis"  # `factory analyze`: reverse-engineer requirements only
+    # "Request a correction" on the Requirements page: fix the use cases, then make the code
+    # follow them (no triage; always approved by the developer)
+    CORRECTION = "correction"
 
 
 class _Model(BaseModel):
@@ -89,7 +92,7 @@ class RoleConfig(_Model):
 
 class PipelineConfig(_Model):
     fix_rounds: int = Field(default=3, ge=0, le=10)
-    # Sizes that pause for requirements approval. `analysis` tasks always do.
+    # Sizes that pause for requirements approval. `analysis` and `correction` tasks always do.
     approval_gate: list[TaskSize] = [TaskSize.MEDIUM, TaskSize.LARGE]
     allow_same_review_backend: bool = False
     install_timeout_s: int = Field(default=900, ge=10, le=7200)

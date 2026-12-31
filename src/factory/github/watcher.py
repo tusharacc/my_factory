@@ -83,11 +83,12 @@ def size_label(size: TaskSize | str) -> str:
 
 
 def size_from_labels(labels: tuple[str, ...]) -> TaskSize | None:
-    """``size:<bug|small|medium|large>`` skips triage's size guess; anything else is ignored."""
+    """``size:<bug|small|medium|large|correction>`` skips triage's size guess; anything else
+    is ignored."""
     for label in labels:
         if label.lower().startswith(SIZE_LABEL):
             value = label[len(SIZE_LABEL) :].strip().lower()
-            if value in {"bug", "small", "medium", "large"}:
+            if value in {"bug", "small", "medium", "large", "correction"}:
                 return TaskSize(value)
     return None
 

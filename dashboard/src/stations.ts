@@ -26,15 +26,17 @@ export interface Station {
 
 /** Which station a stage run belongs to: review-2 and fix-2 → review, verify-fix-1 → verify. */
 export function stationOf(stage: string): StationName | null {
-  if (stage.startsWith("verify")) return "verify";
+  if (stage.startsWith("verify") || stage === "conformance") return "verify";
   if (stage.startsWith("review") || stage.startsWith("fix")) return "review";
   if (stage === "summary" || stage.startsWith("deliver")) return "deliver";
   return (LINE as readonly string[]).includes(stage) ? (stage as StationName) : null;
 }
 
+const NO_TRIAGE = ["analysis", "correction"];
+
 function routeStations(task: TaskSummary): StationName[] {
   const names = new Set<StationName>();
-  if (task.size !== "analysis") names.add("triage");
+  if (!NO_TRIAGE.includes(task.size ?? "")) names.add("triage");
   for (const step of task.route) {
     const s = step.replace(/\?$/, "").replace(/^gate:/, "").replace(/_loop$/, "");
     const st = stationOf(s);
@@ -44,7 +46,7 @@ function routeStations(task: TaskSummary): StationName[] {
     const st = stationOf(run.stage);
     if (st) names.add(st);
   }
-  if (task.route.length === 0 && task.size !== "analysis") return LINE.filter((n) => names.has(n));
+  if (task.route.length === 0 && !NO_TRIAGE.includes(task.size ?? "")) return LINE.filter((n) => names.has(n));
   names.add("deliver");
   return LINE.filter((n) => names.has(n));
 }

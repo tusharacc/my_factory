@@ -96,7 +96,7 @@ from factory.github.watcher import Watcher
 from factory.metering import history, used_today
 from factory.pipeline.actions import forget_files, retry_task
 from factory.pipeline.engine import CHANGES_FILE, DELIVERY_FILE
-from factory.requirements.docs import analysis_text
+from factory.requirements.docs import analysis_text, correction_text
 from factory.requirements.generate import YAML_NAME
 from factory.server import reqservice as rs
 from factory.server.runner import TaskRunner
@@ -161,6 +161,11 @@ class NewChatIssue(BaseModel):
 
 class AnalyzeBody(BaseModel):
     focus: str | None = None
+
+
+class CorrectionBody(BaseModel):
+    text: str = Field(max_length=20_000)
+    use_case: str | None = Field(default=None, max_length=100)
 
 
 class AnswerBody(BaseModel):
@@ -892,6 +897,36 @@ def create_app(
         snap["task"] = task
         snap["pending"] = [] if task else _pending_requirements(p, src.rel)
         return snap
+
+    @app.post("/api/projects/{ref}/requirements/corrections", status_code=201)
+    def request_correction(ref: str, body: CorrectionBody, s: Any = S) -> dict[str, Any]:
+        """Something in the use cases is wrong: a ``correction`` task fixes them, then checks
+        the code against them and changes it where it doesn't follow (a GitHub issue first
+        for a GitHub project, like all work, §20)."""
+        if not body.text.strip():
+            raise HTTPException(422, "say what is wrong and what it should say")
+        src, p = _source(s, ref, None, None)
+        title = None
+        if body.use_case:
+            try:
+                req = src.requirements()
+            except rs.ReqError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            uc = next((u for u in req.use_cases if u.id == body.use_case), None) if req else None
+            if uc is None:
+                raise HTTPException(404, f"no use case {body.use_case} on the default branch")
+            title = uc.title
+        task = NewTask(
+            project=p.id,
+            text=correction_text(body.text, body.use_case, title),
+            size=TaskSize.CORRECTION,
+        )
+        if issue_first(p):
+            return _issue_task(s, p, task)
+        t = create_task(s, p, task.text, size=TaskSize.CORRECTION, source=TaskSource.DASHBOARD)
+        s.commit()
+        runner.submit(t.id)
+        return {"issue": None, "task": task_summary(t), "note": ""}
 
     def _pending_requirements(p: Project, rel: str) -> list[dict[str, Any]]:
         """Tasks whose requirements aren't on the default branch yet: still running (or

@@ -474,6 +474,12 @@ Inputs: the current YAML (from the task branch), the task text, triage output, r
 - **Gate**: a `approval` stage run in `waiting`; `factory approve` / `factory revise "<comments>"` (comments are stored as an answered question with stage `approval` and passed to the Analyst as `feedback`). Skipped when the requirements didn't change. `analysis` tasks are always gated (ADR-12).
 - **CLI**: `factory analyze [PROJECT]` (size `analysis`, no triage), `approve`, `revise`, `requirements check|render [DIR]` (render writes into the directory given, for hand edits of the YAML).
 
+### 10.4c Requesting a correction (added 2026-12-31)
+A wrong use case can't be fixed in the diagram: generated elements are redrawn from the YAML. *Request a correction…* (on a use case, or for the whole set, on the Requirements page of the default branch) files the developer's words as a task of size **`correction`** (`POST /api/projects/{ref}/requirements/corrections` → `correction_text`; for a GitHub project an issue labelled with the watch label and `size:correction`, §20).
+- Route `correction: [analyst, gate:approval, conformance, deliver]`, no triage. The analyst is told the developer's statement is the truth and to change exactly that use case, criteria included. The gate always applies (like `analysis`) and is skipped only when nothing changed.
+- **`conformance`** (`Engine._conformance`): the verify agent, with `conformance` set, checks the code as it is against the corrected use cases. No failures: `implement` is recorded as skipped and only the docs are merged. Failures become `verify_failures` for `implement` (prompt: "the code doesn't follow the corrected use cases"), then the usual review and verify loops. Nothing changed: `conformance` is skipped.
+- A merge conflict during delivery re-runs verify only if verify ran before (§22).
+
 ### 10.5 Where edits are saved
 - During a task (the approval view): dashboard saves commit to the **task branch** in the workspace.
 - Outside a task (browsing the default branch): saves create/append a `factory/req-layout-<project>` branch with a draft PR. The user's checkout is never written.

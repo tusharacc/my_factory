@@ -2606,3 +2606,32 @@ button.gap-uc {
   display: grid;
   gap: 0.3rem;
 }
+
+/* ------------------------------------------------------ request a correction */
+
+.uc-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.correction-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  max-width: 44rem;
+  margin: 0 1rem 0.8rem;
+  padding: 0.8rem 1rem;
+  background: var(--sheet);
+  border-radius: var(--r-control);
+}
+.correction-form p {
+  margin: 0;
+}
+.correction-form textarea {
+  width: 100%;
+  font: inherit;
+}
+.correction-actions {
+  display: flex;
+  gap: 0.5rem;
+}

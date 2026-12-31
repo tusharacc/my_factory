@@ -89,6 +89,7 @@ def test_size_labels() -> None:
     assert size_label(TaskSize.SMALL) == "size:small"
     assert size_from_labels(("factory", "Size:Medium")) == TaskSize.MEDIUM
     assert size_from_labels(("size:analysis", "bug")) is None
+    assert size_from_labels(("size:correction",)) == TaskSize.CORRECTION
     assert size_from_labels(()) is None
 
 
@@ -119,6 +120,59 @@ def test_new_task_on_a_github_project_is_an_issue_picked_up_at_once(
     assert any("Picked up as" in c.body for c in ch.issues.thread[(REPO, issue["number"])])
     ch.wait()
     assert ch.get(f"/api/tasks/{task['id']}")["status"] == "done"
+
+
+def test_a_correction_is_an_issue_with_its_use_case(
+    ch: ChatHarness, gh_repo: Path, gitenv: Path
+) -> None:
+    from tests.integration.test_requirements_flow import REQ_V1, _seed_requirements
+
+    _seed_requirements(gh_repo, gitenv, REQ_V1)
+    p = ch.post("/api/projects", {"path": str(gh_repo)}, code=201)
+    url = f"/api/projects/{p['id']}/requirements/corrections"
+
+    out = ch.post(url, {"text": "Readers can't add.", "use_case": "UC-001"}, code=201)
+
+    created = ch.issues.issues[REPO][-1]
+    assert created.title == "Requirements correction: UC-001 Add two numbers"
+    assert created.labels == ("factory", "size:correction")
+    assert (
+        "Readers can't add." in created.body
+        and "Use case: UC-001 (Add two numbers)" in created.body
+    )
+    assert "check that the code follows" in created.body
+    assert out["issue"]["number"] == created.number
+    assert out["task"]["size"] == "correction"
+    ch.wait()
+    # errors: an unknown use case, nothing said
+    ch.post(url, {"text": "x", "use_case": "UC-404"}, code=404)
+    ch.post(url, {"text": "  "}, code=422)
+
+
+def test_a_correction_on_a_project_without_github_is_a_task(
+    ch: ChatHarness, plain_repo: Path
+) -> None:
+    from factory.requirements.generate import iterate
+    from tests.integration.test_requirements_flow import REQ_V1
+
+    req_dir = plain_repo / "docs" / "requirements"
+    req_dir.mkdir(parents=True)
+    (req_dir / "use-cases.yaml").write_text(REQ_V1)
+    iterate(req_dir, base=None, task_id=None)
+    subprocess.run(["git", "add", "-A"], cwd=plain_repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "docs"], cwd=plain_repo, check=True)
+    p = ch.post("/api/projects", {"path": str(plain_repo)}, code=201)
+
+    out = ch.post(
+        f"/api/projects/{p['id']}/requirements/corrections",
+        {"text": "The user is called Author.\nNot User."},
+        code=201,
+    )
+
+    assert out["issue"] is None and out["note"] == ""
+    assert out["task"]["size"] == "correction"
+    assert out["task"]["title"] == "Requirements correction: The user is called Author."
+    ch.wait()
 
 
 def test_backlog_issue_waits_until_it_is_started(ch: ChatHarness, gh_repo: Path) -> None:

@@ -104,6 +104,23 @@ def analysis_text(project: str, focus: str | None = None) -> str:
     return text
 
 
+def correction_text(text: str, use_case: str | None = None, title: str | None = None) -> str:
+    """The description of a requirements correction ("Request a correction"): the developer's
+    words, the use case they are about, and what the factory will do with them."""
+    text = text.strip()
+    if use_case:
+        head = f"Requirements correction: {use_case}" + (f" {title}" if title else "")
+        about = f"\n\nUse case: {use_case}" + (f" ({title})" if title else "")
+    else:
+        head = "Requirements correction: " + text.splitlines()[0].strip()
+        about = ""
+    return (
+        f"{head}\n\n{text}{about}\n\n"
+        "Correct the use cases (and so the diagrams) as described, then check that the code "
+        "follows the corrected use cases and change it where it doesn't."
+    )
+
+
 def analysis_focus(body: str) -> str | None:
     m = FOCUS_RE.search(body)
     return m.group(1) if m else None

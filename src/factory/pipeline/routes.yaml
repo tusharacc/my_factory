@@ -8,3 +8,6 @@ small:  [analyst?, implement, review_loop, verify_loop, deliver]
 medium: [analyst, gate:approval, spec, implement, review_loop, verify_loop, deliver]
 large:  [analyst, gate:approval, spec, implement, review_loop, verify_loop, deliver]
 analysis: [analyst, gate:approval, deliver]  # factory analyze (no triage)
+#   conformance    verify the code against the corrected use cases; only when it doesn't
+#                  follow them: implement → review_loop → verify_loop
+correction: [analyst, gate:approval, conformance, deliver]  # Request a correction (no triage)

@@ -16,6 +16,7 @@ from factory.git.repo import Workspace
 from tests.conftest import sh
 from tests.integration.test_engine import (
     ANALYST,
+    PASS,
     REQ_FILE,
     REQ_V1,
     TRIAGE_BUG,
@@ -358,3 +359,93 @@ def test_analysis_compares_existing_docs_and_reports_gaps(
     assert body.index("Docs contradict the code") < body.index("Not in any document")
     assert "`docs/math.md`: says sum Suggestion: fix add()" in body
     assert "`app.py:1` (UC-001): add() exists" in body
+
+
+# ------------------------------------------------------- request a correction
+
+
+REQ_CORRECTED = REQ_V1.replace("add(2, 2) returns 4", "add(2, 3) returns 5")
+CORRECTION = "Requirements correction: UC-001\n\nThe example must be add(2, 3) = 5."
+
+
+def correction_task(db: Database, home: FactoryPaths, repo: Path) -> str:
+    # gating no sizes in the config doesn't matter: a correction is always approved
+    home.config_file.write_text("pipeline: {approval_gate: []}\n")
+    return new_task(db, repo, text=CORRECTION, size=TaskSize.CORRECTION)
+
+
+def test_correction_that_the_code_already_follows_merges_the_docs_only(
+    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path
+) -> None:
+    _seed_requirements(gh_repo, gitenv, REQ_V1)
+    fakes = Fakes().happy()
+    fakes.claude.script["analyst"] = [step(files={REQ_FILE: REQ_CORRECTED}, artifact=ANALYST)]
+    tid = correction_task(db, home, gh_repo)
+    eng = engine(db, home, fakes)
+
+    assert eng.run(tid) == TaskStatus.AWAITING_APPROVAL
+    assert [s for s, _, _ in stages(db, tid)] == ["analyst", "approval"]  # no triage
+    analyst_prompt = fakes.claude.calls[0].prompt
+    assert "This is a correction from the developer" in analyst_prompt
+    with db.session() as s:
+        approve(s, get_task(s, tid))
+    assert eng.run(tid) == TaskStatus.DONE
+
+    assert stages(db, tid)[2:4] == [
+        ("conformance", "claude", "succeeded"),
+        ("implement", "-", "skipped"),
+    ]
+    check = next(c for c in fakes.claude.calls if c.stage == "conformance")
+    assert "Conformance check" in check.prompt and "UC-001-AC1: add(2, 3) returns 5" in check.prompt
+    assert check.role == "verify"
+    assert fakes.codex.calls == [] and fakes.gemini.calls == []  # no code was touched
+    assert "add(2, 3) returns 5" in sh("git", "show", f"main:{REQ_FILE}", cwd=gitenv)
+    assert "a - b" in sh("git", "show", "main:app.py", cwd=gitenv)
+    assert task_of(db, tid).delivery_url
+
+
+def test_correction_the_code_does_not_follow_changes_the_code(
+    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path
+) -> None:
+    _seed_requirements(gh_repo, gitenv, REQ_V1)
+    fakes = Fakes().happy()
+    fakes.claude.script["analyst"] = [step(files={REQ_FILE: REQ_CORRECTED}, artifact=ANALYST)]
+    not_followed = {
+        "verdict": "fail",
+        "results": [
+            {"criterion_id": "UC-001-AC1", "status": "FAIL", "evidence": "app.py subtracts"}
+        ],
+    }
+    fakes.claude.script["verify"] = [step(artifact=not_followed), step(artifact=PASS)]
+    tid = correction_task(db, home, gh_repo)
+    eng = engine(db, home, fakes)
+    assert eng.run(tid) == TaskStatus.AWAITING_APPROVAL
+    with db.session() as s:
+        approve(s, get_task(s, tid))
+
+    assert eng.run(tid) == TaskStatus.DONE
+
+    names = [s for s, _, status in stages(db, tid) if status == "succeeded"]
+    assert names[:5] == ["analyst", "approval", "conformance", "implement", "review-1"]
+    assert "verify-1" in names
+    impl = fakes.codex.calls[0].prompt
+    assert "doesn't follow the corrected use cases" in impl
+    assert "UC-001-AC1: app.py subtracts" in impl
+    assert "a + b" in sh("git", "show", "main:app.py", cwd=gitenv)
+    assert "add(2, 3) returns 5" in sh("git", "show", f"main:{REQ_FILE}", cwd=gitenv)
+
+
+def test_correction_that_changes_nothing_checks_nothing(
+    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path
+) -> None:
+    _seed_requirements(gh_repo, gitenv, REQ_V1)
+    fakes = Fakes().happy()
+    fakes.claude.script["analyst"] = [step(artifact=ANALYST)]  # the use cases were right
+    tid = correction_task(db, home, gh_repo)
+    assert engine(db, home, fakes).run(tid) == TaskStatus.DONE
+    assert stages(db, tid) == [
+        ("analyst", "claude", "succeeded"),
+        ("approval", "-", "skipped"),
+        ("conformance", "-", "skipped"),
+        ("deliver-summary", "claude", "succeeded"),
+    ]
