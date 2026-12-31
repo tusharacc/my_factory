@@ -11,7 +11,16 @@ from pathlib import Path
 
 import pytest
 
-from factory.git.delivery import DeliveryError, _explain_push, _text, deliver, run_install
+from factory.git.delivery import (
+    DeliveryError,
+    MergeConflict,
+    _explain_push,
+    _text,
+    deliver,
+    leftover_markers,
+    run_install,
+    start_merge,
+)
 from factory.git.repo import GitError, Workspace, create_workspace
 from tests.conftest import sh
 
@@ -71,10 +80,46 @@ def test_push_retry_that_conflicts_pushes_nothing(
     other = other_clone(tmp_path)
     (other / "app.py").write_text("def add(a, b):\n    return b + a  # theirs\n")
     sh("git", "commit", "--quiet", "-am", "theirs", cwd=other)
-    with pytest.raises(DeliveryError, match="changed on GitHub while delivering and conflicts"):
+    before = sh("git", "rev-parse", "HEAD", cwd=gh_repo)
+    with pytest.raises(MergeConflict, match="changed on GitHub while delivering") as err:
         run(ws, gh_repo, install=f"git -C {other} push --quiet origin main")
+    assert err.value.files == ["app.py"] and err.value.target == "origin/main"
     assert "theirs" in sh("git", "show", "main:app.py", cwd=gitenv)
     assert sh("git", "branch", "--show-current", cwd=ws.path) == BRANCH  # ready for a retry
+    # the unpushed merge was taken out of the checkout, so the next delivery can sync it
+    assert sh("git", "rev-parse", "HEAD", cwd=gh_repo) == before
+
+
+def test_start_merge_leaves_the_conflict_for_an_agent(
+    gh_repo: Path, gitenv: Path, tmp_path: Path
+) -> None:
+    ws = task_workspace(gh_repo, tmp_path)
+    other = other_clone(tmp_path)
+    (other / "app.py").write_text("def add(a, b):\n    return b + a  # theirs\n")
+    (other / "NOTES.md").write_text("theirs\n")
+    sh("git", "add", "-A", cwd=other)
+    sh("git", "commit", "--quiet", "-m", "theirs", cwd=other)
+    sh("git", "push", "--quiet", "origin", "main", cwd=other)
+    with pytest.raises(MergeConflict) as err:
+        run(ws, gh_repo)
+    task_head = ws.head()
+
+    assert start_merge(ws, err.value.target) == ["UU app.py"]
+    assert ws.head() == task_head  # nothing committed yet
+    assert (ws.path / "NOTES.md").read_text() == "theirs\n"  # the clean part is in
+    assert leftover_markers(ws, ["app.py", "gone.py"]) == ["app.py"]
+    # an interrupted merge is started over, not stacked
+    assert start_merge(ws, err.value.target) == ["UU app.py"]
+
+    (ws.path / "app.py").write_text("def add(a, b):\n    return a + b  # both\n")
+    assert leftover_markers(ws, ["app.py"]) == []
+    ws.commit_all("resolve")
+    parents = sh("git", "rev-list", "--parents", "-n", "1", "HEAD", cwd=ws.path).split()
+    assert parents[1:] == [task_head, sh("git", "rev-parse", "origin/main", cwd=ws.path)]
+    result = run(ws, gh_repo)
+    assert result.kind == "merged"  # type: ignore[attr-defined]
+    assert "# both" in sh("git", "show", "main:app.py", cwd=gitenv)
+    assert sh("git", "show", "main:NOTES.md", cwd=gitenv) == "theirs"
 
 
 def test_push_failure_is_reported(gh_repo: Path, gitenv: Path, tmp_path: Path) -> None:

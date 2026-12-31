@@ -71,6 +71,8 @@ function eventText(e: FactoryEvent): string | null {
       return `Changes requested: ${p.comment ?? ""}`;
     case "task.delivering":
       return "Delivering";
+    case "delivery.conflict":
+      return `${p.branch ?? "main"} moved and conflicts (${(p.files as string[] | undefined)?.join(", ") ?? ""}): merging it in and resolving (round ${p.round ?? 1})`;
     case "task.done":
       if (p.kind === "none") return "Done: no code changes were needed";
       {

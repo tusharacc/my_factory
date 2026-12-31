@@ -88,6 +88,16 @@ class TestAgents:
         text = load_agent("implement", None, tmp_path).render(**ctx)
         assert "Fix round 2" in text and "[HIGH] a.py:3 — bug" in text
 
+    def test_implement_renders_a_merge_conflict(self, tmp_path: Path) -> None:
+        ctx = _full_context()
+        ctx["conflict"] = {"branch": "main", "files": ["UU app.py"], "incoming": ["abc theirs"]}
+        text = load_agent("implement", None, tmp_path).render(**ctx)
+        assert "Merge conflict: resolve it" in text and "- `UU app.py`" in text
+        assert "- abc theirs" in text and "don't run `git merge`" in text
+        assert "Merge conflict" not in load_agent("implement", None, tmp_path).render(
+            **_full_context()
+        )
+
     def test_affected_use_cases_reach_downstream_agents(self, tmp_path: Path) -> None:
         for role in ("spec", "implement", "review", "verify", "foreman"):
             text = load_agent(role, None, tmp_path).render(**_full_context())
@@ -225,6 +235,7 @@ def _full_context() -> dict[str, object]:
         "lessons": ["no test (app.py) → add a test"],
         "fix_findings": [],
         "verify_failures": [],
+        "conflict": None,
         "round": 0,
         "history": ["triage: ok"],
         "feedback": ["Split UC-002"],

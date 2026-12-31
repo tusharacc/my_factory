@@ -53,6 +53,28 @@ Acceptance criteria:
 - {{ r.criterion_id }}: {{ r.evidence }}
 {% endfor %}
 {% endif %}
+{% if conflict %}
+
+## Merge conflict: resolve it (this is your whole job now)
+Your work above is already done and committed. Since then `{{ conflict.branch }}` moved, and the factory has started merging it into this branch. These paths conflict (git status codes: `UU` both changed, `DU`/`UD` deleted on one side, `AA` added on both):
+{% for f in conflict.files %}
+- `{{ f }}`
+{% endfor %}
+{% if conflict.incoming %}
+
+What arrived on `{{ conflict.branch }}`:
+{% for c in conflict.incoming %}
+- {{ c }}
+{% endfor %}
+{% endif %}
+
+- Edit each conflicting file so that it keeps **both** sides' intent: the incoming change and this task's change. Remove every `<<<<<<<`, `=======` and `>>>>>>>` marker.
+- When the two really contradict, prefer the incoming change for what it touched and re-apply this task's change on top of it.
+- For a file deleted on one side, decide from the incoming commits whether it should exist; delete it or keep it.
+- Don't change anything else, and don't run `git merge`, `git commit` or `git checkout`: the factory concludes the merge.
+{% if commands.test %}- Run `{{ commands.test }}` to check the merged code.
+{% endif %}
+{% endif %}
 {% if requirements.affected %}
 
 ## Requirements affected by this task (`{{ requirements.path }}/`, v{{ requirements.version }})

@@ -19,7 +19,7 @@ from factory.core.models import Event, Invocation, StageStatus, Task, TaskStatus
 from factory.core.paths import FactoryPaths
 from factory.core.projects import register
 from factory.core.tasks import TaskError, answer, cancel, create_task, get_task, prepare_retry
-from factory.git.repo import Workspace
+from factory.git.repo import Workspace, git
 from factory.pipeline.engine import Engine, EngineBusy
 from tests.conftest import sh
 
@@ -240,15 +240,35 @@ def test_failed_install_rolls_the_checkout_back_and_pushes_nothing(
     assert branch == task_of(db, tid).branch
 
 
-def test_conflict_with_main_stops_delivery(
-    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path, tmp_path: Path
-) -> None:
-    tid = new_task(db, gh_repo)
-    eng = engine(db, home, Fakes().happy())
-    # someone pushes a different change to the same line while the task runs
+THEIRS = "def add(a, b):\n    return b + a  # theirs\n"
+RESOLVED = {"app.py": "def add(a, b):\n    return a + b  # theirs, fixed\n"}
+RESOLVE = {"summary": "merge main", "files_changed": ["app.py"]}
+
+
+def push_before_delivery(eng: Engine, other: Path, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Before every delivery attempt, push the next conflicting change from ``other``."""
+    import factory.pipeline.engine as engine_mod
+
+    original = engine_mod.deliver
+    pushes: list[int] = []
+
+    def moving(*args: Any, **kw: Any) -> Any:
+        n = len(pushes) + 1
+        (other / "app.py").write_text(f"def add(a, b):\n    return b + a  # theirs {n}\n")
+        sh("git", "commit", "--quiet", "-am", f"theirs {n}", cwd=other)
+        sh("git", "push", "--quiet", "origin", "main", cwd=other)
+        pushes.append(n)
+        return original(*args, **kw)
+
+    monkeypatch.setattr(engine_mod, "deliver", moving)
+    return pushes
+
+
+def conflicting_push(eng: Engine, tmp_path: Path) -> Path:
+    """Someone pushes a different change to the same line while the task runs."""
     other = tmp_path / "other"
     sh("git", "clone", "--quiet", "https://github.com/o/r.git", str(other), cwd=tmp_path)
-    (other / "app.py").write_text("def add(a, b):\n    return b + a  # theirs\n")
+    (other / "app.py").write_text(THEIRS)
     sh("git", "commit", "--quiet", "-am", "theirs", cwd=other)
     original = eng._deliver
 
@@ -257,12 +277,93 @@ def test_conflict_with_main_stops_delivery(
         original(ctx)
 
     eng._deliver = push_first  # type: ignore[method-assign]
+    return other
+
+
+def test_conflict_with_main_is_resolved_verified_and_merged(
+    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path, tmp_path: Path
+) -> None:
+    tid = new_task(db, gh_repo)
+    fakes = Fakes().happy()
+    fakes.codex.script["implement"] = [
+        step(files=FIXED, artifact=IMPL),
+        step(files=RESOLVED, artifact=RESOLVE),
+    ]
+    eng = engine(db, home, fakes)
+    conflicting_push(eng, tmp_path)
+
+    assert eng.run(tid) == TaskStatus.DONE
+
+    ran = [st for st, _, status in stages(db, tid) if status == StageStatus.SUCCEEDED]
+    # the summary is written before the first attempt; the merged code is verified again
+    assert ran[-3:] == ["deliver-summary", "resolve-1", "verify-m1-1"]
+    resolve_prompt = fakes.codex.calls[-1].prompt
+    assert "Merge conflict: resolve it" in resolve_prompt and "`UU app.py`" in resolve_prompt
+    assert "theirs" in resolve_prompt  # the incoming commit is listed
+    assert sh("git", "show", "main:app.py", cwd=gitenv) == RESOLVED["app.py"].strip()
+    assert (gh_repo / "app.py").read_text() == RESOLVED["app.py"]  # the checkout came along
+    with db.session() as s:
+        t = get_task(s, tid)
+        conflict = [e for e in t.events if e.type == "delivery.conflict"]
+        assert conflict[0].payload == {"files": ["app.py"], "round": 1, "branch": "main"}
+    # the task branch only moved forward: its merge of main is an ordinary merge commit
+    merges = sh("git", "log", "--merges", "--format=%s", "main", cwd=gitenv).splitlines()
+    assert len(merges) == 2  # the task branch's merge of main + the delivery merge
+
+
+def test_unresolved_conflict_markers_fail_the_task(
+    db: Database, home: FactoryPaths, gh_repo: Path, gitenv: Path, tmp_path: Path
+) -> None:
+    tid = new_task(db, gh_repo)
+    fakes = Fakes().happy()
+    # the second implement call (the resolve) writes nothing: the markers stay
+    fakes.codex.script["implement"] = [step(files=FIXED, artifact=IMPL), step(artifact=RESOLVE)]
+    fakes.claude.script["implement"] = [step(artifact=RESOLVE)]
+    eng = engine(db, home, fakes)
+    conflicting_push(eng, tmp_path)
+
     assert eng.run(tid) == TaskStatus.FAILED
+
     with db.session() as sess:
         err = [e for e in get_task(sess, tid).events if e.type == "task.failed"][-1]
-        assert "conflicts with main (app.py)" in err.payload["error"]
+        assert "stage resolve-1 failed" in err.payload["error"]
+        assert "conflict markers are still in app.py" in err.payload["error"]
     assert "theirs" in sh("git", "show", "main:app.py", cwd=gitenv)
     assert "a - b" in (gh_repo / "app.py").read_text()
+    ws = Workspace(home.workspaces / tid)
+    assert not ws.is_dirty()  # no half-done merge left behind for the retry
+    assert git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=ws.path, check=False) == ""
+
+
+def test_a_branch_that_keeps_moving_gives_up_after_the_merge_rounds(
+    db: Database,
+    home: FactoryPaths,
+    gh_repo: Path,
+    gitenv: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tid = new_task(db, gh_repo)
+    fakes = Fakes().happy()
+    fakes.codex.script["implement"] = [
+        step(files=FIXED, artifact=IMPL),
+        step(files=RESOLVED, artifact=RESOLVE),
+        step(files={"app.py": "def add(a, b):\n    return a + b  # again\n"}, artifact=RESOLVE),
+    ]
+    eng = engine(db, home, fakes)
+    other = tmp_path / "other"
+    sh("git", "clone", "--quiet", "https://github.com/o/r.git", str(other), cwd=tmp_path)
+    pushes = push_before_delivery(eng, other, monkeypatch)
+
+    assert eng.run(tid) == TaskStatus.FAILED
+
+    assert pushes == [1, 2, 3]
+    names = [st for st, _, status in stages(db, tid) if status == StageStatus.SUCCEEDED]
+    assert "resolve-1" in names and "resolve-2" in names and "resolve-3" not in names
+    with db.session() as sess:
+        err = [e for e in get_task(sess, tid).events if e.type == "task.failed"][-1]
+        assert "still conflicts after 2 merge rounds" in err.payload["error"]
+    assert "theirs 3" in sh("git", "show", "main:app.py", cwd=gitenv)
 
 
 def test_main_moved_without_conflict_is_merged_too(

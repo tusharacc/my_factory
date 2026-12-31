@@ -982,7 +982,7 @@ Real model calls (about 20 per provider): it runs only when asked; tests use an 
 **Steps** (`git/delivery.py`, host only, under the engine's per-project lock):
 
 1. **Merge** in the task's workspace. Fetch the latest default branch (`origin/<main>`, or `local/<main>` without a GitHub remote), then `git merge --no-ff` the task branch into it. The message is the Foreman's `commit_title`/`commit_body`, `Factory task <id> (<branch>).`, and `Closes #<n>` for issue tasks.
-   - A conflict aborts the merge: the task fails with the conflicting files, and nothing changes.
+   - A conflict aborts the merge (nothing changes) and starts a **merge round** (added 2026-12-31): the host merges the default branch into the task branch with `--no-commit` (`start_merge`), the implement agent gets a `resolve-N` stage with the conflicting paths and incoming commits (template key `conflict`), the engine rejects any attempt that leaves `<<<<<<<`/`>>>>>>>` markers, then commits the merge (an ordinary merge commit: history only moves forward, nothing is rebased). The verify loop runs again on the merged code (`verify-mN-*`), then delivery is retried. After `MERGE_ROUNDS` (2) rounds the task fails; a retry starts a new round. A conflict at push time is handled the same way, after the checkout is put back.
 2. **Sync the user's checkout.** Fast-forward it to the merge (`fetch <workspace> <sha>` + `merge --ff-only`). This happens only when it is on the default branch, has no uncommitted changes to tracked files, and its branch is contained in the merge.
    - Otherwise it is left alone, and a note says why.
 3. **Install.** Run `commands.install` (from the project's `.factory.yaml`, read from the checkout when the task started, so an agent can't change it) with `bash -c` in the checkout. It has a timeout (`pipeline.install_timeout_s`, default 900) and a log at `tasks/<id>/install.log`.
@@ -1003,9 +1003,9 @@ Real model calls (about 20 per provider): it runs only when asked; tests use an 
 - Removed: `GhCli` (`gh pr create/edit/list`), `IssueClient.pr_state`, and the watcher's "PR merged" cleanup.
 
 **Risks.**
-- The merged result isn't re-verified when the default branch moved during the task. A conflict-free merge can still break, so the install step, which runs the project's own checks (for example `start.sh`), is the safety net.
+- The merged result isn't re-verified when the default branch moved during the task without a conflict (a conflict is re-verified, see above). A conflict-free merge can still break, so the install step, which runs the project's own checks (for example `start.sh`), is the safety net.
 - The install runs code the agents wrote, on the host. That's inherent to installing it. The command itself comes from the user's checkout.
 
 **Tests**:
-- `tests/integration/test_engine.py`: merged and pushed, dirty checkout, install before push, failed install rolls back, conflict, main moved, no remote (merged / branch left), a merged task can't be retried.
+- `tests/integration/test_engine.py`: merged and pushed, dirty checkout, install before push, failed install rolls back, conflict resolved and re-verified, markers left fail the task, a branch that keeps moving gives up, main moved, no remote (merged / branch left), a merged task can't be retried.
 - Also the watcher, requirements and server scenarios.

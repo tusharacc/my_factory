@@ -5,7 +5,9 @@ straight into the default branch:
 
 1. **merge** in the task's workspace: ``git merge --no-ff`` of the task branch into the latest
    default branch (``origin/<main>``, or the local repository's without a GitHub remote). A
-   conflict stops delivery with nothing changed;
+   conflict stops delivery with nothing changed and raises :class:`MergeConflict`: the engine
+   then merges the default branch into the task branch (:func:`start_merge`), lets an agent
+   resolve it, and delivers again;
 2. **sync** the user's checkout: fast-forward it to the merge, but only when it is on the default
    branch with no uncommitted changes to tracked files; otherwise it is left alone and a note
    says so;
@@ -32,6 +34,15 @@ INSTALL_TAIL = 40  # lines of a failed install's output quoted in the error
 
 class DeliveryError(Exception):
     pass
+
+
+class MergeConflict(DeliveryError):
+    """The default branch moved since the task started and changed the same lines."""
+
+    def __init__(self, message: str, files: list[str], target: str) -> None:
+        super().__init__(message)
+        self.files = files
+        self.target = target  # the remote-tracking ref the task branch conflicts with
 
 
 @dataclass
@@ -133,7 +144,13 @@ def _finish(
             result.notes.append(f"`{install}` didn't run: pull and install yourself.")
 
     if github_repo:
-        sha = _push(ws, default_branch, branch, message)
+        try:
+            sha = _push(ws, default_branch, branch, message)
+        except MergeConflict:
+            if previous is not None:
+                # the unpushed merge would block the next sync: undo it (and its install)
+                _roll_back(project_path, sha, previous)
+            raise
         result.commit = sha
         result.url = f"https://github.com/{github_repo}/commit/{sha}"
         if result.synced and git("rev-parse", "HEAD", cwd=project_path) != sha:
@@ -192,13 +209,51 @@ def _merge(ws: Workspace, branch: str, default: str, target: str, message: str) 
         git("merge", "--abort", cwd=ws.path, check=False)
         git("checkout", "--quiet", branch, cwd=ws.path, check=False)
         if conflicts:
-            files = ", ".join(conflicts.split())
-            raise DeliveryError(
-                f"{branch} conflicts with {default} ({files}): someone changed the same lines "
-                "since the task started. Nothing was merged or pushed."
+            files = conflicts.split()
+            raise MergeConflict(
+                f"{branch} conflicts with {default} ({', '.join(files)}): someone changed the "
+                "same lines since the task started. Nothing was merged or pushed.",
+                files,
+                target,
             )
         raise DeliveryError(f"merging {branch} failed: {(proc.stderr or proc.stdout).strip()}")
     return git("rev-parse", "HEAD", cwd=ws.path)
+
+
+def start_merge(ws: Workspace, target: str) -> list[str]:
+    """Merge ``target`` into the task branch (checked out in ``ws``) without committing.
+
+    Clean files are staged; conflicting ones are left with conflict markers for an agent to
+    resolve. The merge stays in progress (``MERGE_HEAD``), so committing everything afterwards
+    concludes it as an ordinary merge commit: history only moves forward. Returns
+    ``git status`` lines of the conflicting paths (``UU file``, ``DU file``, ...)."""
+    git("merge", "--abort", cwd=ws.path, check=False)  # a stale one from an interrupted run
+    subprocess.run(
+        ["git", "merge", "--no-commit", "--no-ff", "--no-verify", "--quiet", target],
+        cwd=ws.path,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    status = git("status", "--porcelain", cwd=ws.path, check=False, strip=False)
+    return [ln for ln in status.splitlines() if ln[:2] in _UNMERGED]
+
+
+_UNMERGED = {"DD", "AU", "UD", "UA", "DU", "AA", "UU"}
+_MARKERS = ("<<<<<<< ", ">>>>>>> ")
+
+
+def leftover_markers(ws: Workspace, paths: list[str]) -> list[str]:
+    """Of ``paths``, those that still contain conflict markers."""
+    left = []
+    for rel in paths:
+        f = ws.path / rel
+        if not f.is_file():
+            continue
+        text = f.read_text(encoding="utf-8", errors="replace")
+        if any(ln.startswith(_MARKERS) for ln in text.splitlines()):
+            left.append(rel)
+    return left
 
 
 def sync_checkout(repo: Path, branch: str, source: Path, sha: str) -> str:
@@ -291,10 +346,13 @@ def _push(ws: Workspace, default: str, branch: str, message: str) -> str:
             timeout=300,
         )
         if merged.returncode != 0:
+            conflicts = git("diff", "--name-only", "--diff-filter=U", cwd=ws.path, check=False)
             git("merge", "--abort", cwd=ws.path, check=False)
-            raise DeliveryError(
+            raise MergeConflict(
                 f"{default} changed on GitHub while delivering and conflicts with {branch}. "
-                "Nothing was pushed; your checkout has the merge if it was updated."
+                "Nothing was pushed.",
+                conflicts.split(),
+                target,
             )
     raise AssertionError("unreachable")
 

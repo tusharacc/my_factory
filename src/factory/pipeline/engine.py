@@ -45,8 +45,21 @@ from factory.core.models import (
 from factory.core.paths import FactoryPaths
 from factory.core.projects import detect_stack
 from factory.core.tasks import APPROVAL_STAGE, emit
-from factory.git.delivery import DeliveryError, deliver
-from factory.git.repo import GitError, Workspace, base_ref, create_workspace, github_slug
+from factory.git.delivery import (
+    DeliveryError,
+    MergeConflict,
+    deliver,
+    leftover_markers,
+    start_merge,
+)
+from factory.git.repo import (
+    GitError,
+    Workspace,
+    base_ref,
+    create_workspace,
+    git,
+    github_slug,
+)
 from factory.learning import feedback as lessons_store
 from factory.learning import memory as project_memory
 from factory.metering import candidates, near_cap, over_cap
@@ -346,10 +359,11 @@ class Engine:
                 extra={"fix_findings": blocking, "round": r},
             )
 
-    def _verify_loop(self, ctx: _Ctx) -> None:
+    def _verify_loop(self, ctx: _Ctx, tag: str = "") -> None:
+        """Verify, fixing failures. ``tag`` (e.g. ``m1-``) names a re-run after a merge."""
         rounds = ctx.cfg.pipeline.fix_rounds
         for r in range(1, rounds + 2):
-            verify = self._stage(ctx, f"verify-{r}", Role.VERIFY)
+            verify = self._stage(ctx, f"verify-{tag}{r}", Role.VERIFY)
             assert isinstance(verify, VerifyReport)
             failures = verify.failures()
             if verify.verdict == "pass" and not failures:
@@ -361,7 +375,7 @@ class Engine:
                 )
             self._stage(
                 ctx,
-                f"verify-fix-{r}",
+                f"verify-fix-{tag}{r}",
                 Role.IMPLEMENT,
                 agent_role="implement",
                 extra={"verify_failures": failures, "round": r},
@@ -378,11 +392,14 @@ class Engine:
         agent_role: str | None = None,
         extra: dict[str, Any] | None = None,
         post: Callable[[Artifact], str | None] | None = None,
+        prepare: Callable[[], None] | None = None,
     ) -> Artifact:
         """Run (or resume past) one stage and return its artifact.
 
         ``post`` runs after a valid artifact, before the commit; returning an error message
         rejects the attempt like an invalid artifact (corrective retry, then fallback).
+        ``prepare`` runs before every attempt, after ``head_before`` is taken (a failed
+        attempt resets the workspace, so it must set things up again).
         """
         done = self._done_artifact(ctx.task_id, stage)
         if done is not None:
@@ -422,6 +439,7 @@ class Engine:
                     correction,
                     extra or {},
                     post,
+                    prepare,
                 )
                 if isinstance(outcome, Artifact):
                     return outcome
@@ -449,10 +467,13 @@ class Engine:
         correction: str | None,
         extra: dict[str, Any],
         post: Callable[[Artifact], str | None] | None = None,
+        prepare: Callable[[], None] | None = None,
     ) -> Artifact | tuple[ErrorKind | str, str]:
         backend = self.backends.get(backend_name)
         model = _model_name(ctx.cfg, backend_name)
         head_before = ctx.ws.head()
+        if prepare is not None:
+            prepare()
         in_dir, out_dir, log_dir = self._dirs(ctx.task_id, stage)
         with self.db.session() as s:
             task = self._task(s, ctx.task_id)
@@ -646,24 +667,38 @@ class Engine:
         (self.paths.tasks / ctx.task_id / DELIVERY_FILE).write_text(
             f"# {title}\n\n{body}\n\n{report}\n", encoding="utf-8"
         )
-        base = base_ref(ctx.ws, default)
-        # kept after the workspace is gone: the dashboard shows the task's changes from it
-        (self.paths.tasks / ctx.task_id / CHANGES_FILE).write_text(
-            ctx.ws.diff(base), encoding="utf-8"
-        )
-        result = deliver(
-            ctx.ws,
-            branch=branch,
-            default_branch=default,
-            branch_prefix=ctx.cfg.branch_prefix,
-            project_path=project_path,
-            github_repo=github_slug(remote),
-            message=message,
-            install=ctx.cfg.commands.install,
-            install_timeout=ctx.cfg.pipeline.install_timeout_s,
-            install_log=self.paths.tasks / ctx.task_id / INSTALL_LOG,
-            base=base,
-        )
+        for attempt in range(1, MERGE_ROUNDS + 2):
+            base = base_ref(ctx.ws, default)
+            # kept after the workspace is gone: the dashboard shows the task's changes from it
+            (self.paths.tasks / ctx.task_id / CHANGES_FILE).write_text(
+                ctx.ws.diff(base), encoding="utf-8"
+            )
+            try:
+                result = deliver(
+                    ctx.ws,
+                    branch=branch,
+                    default_branch=default,
+                    branch_prefix=ctx.cfg.branch_prefix,
+                    project_path=project_path,
+                    github_repo=github_slug(remote),
+                    message=message,
+                    install=ctx.cfg.commands.install,
+                    install_timeout=ctx.cfg.pipeline.install_timeout_s,
+                    install_log=self.paths.tasks / ctx.task_id / INSTALL_LOG,
+                    base=base,
+                )
+                break
+            except MergeConflict as exc:
+                if attempt > MERGE_ROUNDS:
+                    raise DeliveryError(
+                        f"{exc} It still conflicts after {MERGE_ROUNDS} merge rounds (the "
+                        f"default branch keeps moving): retry the task when it settles."
+                    ) from exc
+                self._resolve(ctx, exc, default)
+                with self.db.session() as s:
+                    task = self._task(s, ctx.task_id)
+                    task.status = TaskStatus.DELIVERING
+                    emit(s, task, "task.delivering")
         with self.db.session() as s:
             task = self._task(s, ctx.task_id)
             task.delivery_url = result.url or None
@@ -693,6 +728,67 @@ class Engine:
         # nothing waits for a review any more: the workspace has served its purpose
         shutil.rmtree(self.paths.workspaces / ctx.task_id, ignore_errors=True)
         self._learn(ctx, title_fallback, notes)
+
+    def _resolve(self, ctx: _Ctx, conflict: MergeConflict, default: str) -> None:
+        """Merge the moved default branch into the task branch and let an agent resolve it.
+
+        The merge is a new commit on the task branch (never a rebase), then verification runs
+        again on the merged code before the next delivery attempt."""
+        with self.db.session() as s:
+            task = self._task(s, ctx.task_id)
+            n = 1 + sum(
+                1
+                for r in task.stage_runs
+                if r.stage.startswith("resolve-") and r.status == StageStatus.SUCCEEDED
+            )
+            task.status = TaskStatus.RUNNING
+            emit(s, task, "delivery.conflict", files=conflict.files, round=n, branch=default)
+            verify = "verify_loop" in (task.route or [])
+        self._say(f"⚠ {default} moved and conflicts ({', '.join(conflict.files)}): resolving")
+        incoming = git(
+            "log",
+            "--oneline",
+            "--no-merges",
+            "-n",
+            "20",
+            f"HEAD..{conflict.target}",
+            cwd=ctx.ws.path,
+            check=False,
+        )
+        state: dict[str, Any] = {"files": []}
+
+        def prepare() -> None:
+            state["files"] = start_merge(ctx.ws, conflict.target)
+            state["paths"] = [ln[3:] for ln in state["files"]]
+
+        def check(_artifact: Artifact) -> str | None:
+            left = leftover_markers(ctx.ws, state.get("paths", []))
+            if left:
+                return f"conflict markers are still in {', '.join(left)}"
+            return None
+
+        prepare()  # for the prompt; every attempt redoes it after taking head_before
+        ctx.ws.reset_to(ctx.ws.head())
+        self._stage(
+            ctx,
+            f"resolve-{n}",
+            Role.IMPLEMENT,
+            agent_role="implement",
+            extra={
+                "conflict": {
+                    "branch": default,
+                    "files": state["files"],
+                    "incoming": incoming.splitlines(),
+                }
+            },
+            post=check,
+            prepare=prepare,
+        )
+        if git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=ctx.ws.path, check=False):
+            # the agent changed nothing beyond the clean part of the merge: conclude it
+            git("commit", "--quiet", "--no-verify", "--no-edit", cwd=ctx.ws.path)
+        if verify:
+            self._verify_loop(ctx, tag=f"m{n}-")
 
     def _learn(self, ctx: _Ctx, title: str, notes: list[str]) -> None:
         """Record lessons and memory notes from a delivered task (design §13).
@@ -826,6 +922,7 @@ class Engine:
             ),
             "fix_findings": [],
             "verify_failures": [],
+            "conflict": None,
             "round": 0,
             "history": [],
             "feedback": [],
@@ -1020,6 +1117,7 @@ class _Ctx:
 
 
 DELIVERY_FILE = "delivery.md"  # in ~/.factory/tasks/<id>/
+MERGE_ROUNDS = 2  # times a conflict with a moving default branch is resolved per delivery
 CHANGES_FILE = "changes.diff"  # the task's diff against its base, saved before the merge
 INSTALL_LOG = "install.log"  # the project's install command after the merge (§22)
 
